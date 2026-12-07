@@ -1443,14 +1443,9 @@ int FirmwareVersionToInt(std::string_view version) {
 }
 
 bool FirmwareVersionSupportsVSH(std::string_view version) {
-	// Every firmware boots to an interactive XMB, checked one release at a time against all 39
-	// versions that ship on a disc - 1.50 through 6.60 - plus the download-only 6.61. So the
-	// only question left is whether this is a firmware at all: a fonts-only NAND has no version
-	// and nothing to boot.
-	//
-	// The lower bound is a sanity check rather than a real limit. 1.50 is the oldest firmware
-	// there is, so anything below it isn't a version string we wrote.
-	return FirmwareVersionToInt(version) >= 150;
+	// Experimental VSH: permit 1.00 for compatibility testing. Booting it is not yet verified.
+	// Keep rejecting missing or invalid firmware versions.
+	return FirmwareVersionToInt(version) >= 100;
 }
 
 // Measured by booting Bourne Supremacy with auto-start on: 2.71 through 6.61 reach its disc menu.
