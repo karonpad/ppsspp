@@ -55,10 +55,8 @@ jobs:
       #  with:
       #    ndk-version: r21e
 
-      - name: Test androidGitVersion
-        run: |
-          echo "count=${{steps.valid-tags.outputs.count}}"
-          gradle --quiet androidGitVersion
+      - name: Check Git version
+        run: git describe --tags --match "v*" --always
       
       - name: Assemble APK
         run: ./gradlew assemble${{ github.event.inputs.buildVariant }} --stacktrace
@@ -68,14 +66,13 @@ jobs:
       
       - name: Package build
         run: |
-          find . -name "*.apk"
-          mkdir ppsspp
-          if [ -e android/build/*/apk/*/*/*.apk ]; then
-            cp android/build/*/apk/*/*/*.apk ppsspp/
-          fi
+          mkdir -p ppsspp
+          find android/build -type f -name "*.apk" -path "*/outputs/apk/*" -print -exec cp -t ppsspp/ {} +
+          test -n "$(find ppsspp -maxdepth 1 -name '*.apk' -print -quit)"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: android-${{ github.event.inputs.buildVariant }} build
           path: ppsspp/
+          if-no-files-found: error
