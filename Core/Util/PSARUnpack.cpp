@@ -1687,46 +1687,208 @@ bool UnpackUpdater(const Path &filename, const Path &outputDir, const PSARUnpack
 	return UnpackPSAR(psar.data(), psar.size(), outputDir, options, stats, error);
 }
 
-// An install is assembled here first and only swapped into place once it's known to be complete.
-// A subdirectory of the NAND root rather than a temp dir elsewhere, so it's on the same volume and
-// the swap at the end is a rename per top-level entry instead of a second copy of the firmware.
+// Keep the extracted firmware and a verified backup until the new NAND is in place.
+// In particular, SAF providers need not support moving directories between parents.
 static const char *FIRMWARE_STAGING_DIR = "install-staging";
+static const char *FIRMWARE_BACKUP_DIR = "install-backup";
 
-// Replaces what's in the NAND with what's in the staging directory. Everything the unpack produced
-// moves, not just flash0/flash1/ipl: an entry no file list claimed is written out under its short
-// name, which lands at the top level.
+static bool FirmwareEntryNameOK(const std::string &name) {
+	return !name.empty() && name != "." && name != ".." &&
+		name.find('/') == std::string::npos && name.find('\\') == std::string::npos;
+}
+
+static bool RemoveFirmwareEntry(const Path &path) {
+	File::FileInfo info;
+	if (!File::GetFileInfo(path, &info) || !info.exists) {
+		return !File::Exists(path);
+	}
+	return info.isDirectory ? File::DeleteDirRecursively(path) : File::Delete(path);
+}
+
+// Copy through regular file I/O, not DocumentsContract.copyDocument/moveDocument.
+// Compare the actual bytes after closing the destination, including empty files.
+static bool CopyFirmwareFileVerified(const Path &src, const Path &dst) {
+	FILE *input = File::OpenCFile(src, "rb");
+	if (!input)
+		return false;
+	FILE *output = File::OpenCFile(dst, "wb");
+	if (!output) {
+		fclose(input);
+		return false;
+	}
+	char buffer[32768];
+	bool ok = true;
+	for (;;) {
+		size_t count = fread(buffer, 1, sizeof(buffer), input);
+		if (fwrite(buffer, 1, count, output) != count || ferror(input)) {
+			ok = false;
+			break;
+		}
+		if (count < sizeof(buffer)) {
+			ok = feof(input) != 0;
+			break;
+		}
+	}
+	if (fclose(input) != 0)
+		ok = false;
+	if (fclose(output) != 0)
+		ok = false;
+	if (!ok)
+		return false;
+	input = File::OpenCFile(src, "rb");
+	FILE *check = File::OpenCFile(dst, "rb");
+	if (!input || !check) {
+		if (input)
+			fclose(input);
+		if (check)
+			fclose(check);
+		return false;
+	}
+	char verify[32768];
+	for (;;) {
+		size_t count = fread(buffer, 1, sizeof(buffer), input);
+		size_t actual = fread(verify, 1, sizeof(verify), check);
+		if (count != actual || ferror(input) || ferror(check) || memcmp(buffer, verify, count) != 0) {
+			ok = false;
+			break;
+		}
+		if (count < sizeof(buffer)) {
+			ok = feof(input) && feof(check);
+			break;
+		}
+	}
+	fclose(input);
+	fclose(check);
+	return ok;
+}
+
+static bool CopyFirmwareTreeVerified(const Path &src, const Path &dst, bool directory, std::string *error, int depth = 0) {
+	if (depth > 64 || File::Exists(dst)) {
+		*error = "Unsafe firmware copy destination: " + dst.ToString();
+		return false;
+	}
+	if (!directory) {
+		if (CopyFirmwareFileVerified(src, dst))
+			return true;
+		*error = "Couldn't copy or verify " + src.ToString() + " to " + dst.ToString();
+		return false;
+	}
+	if (!File::CreateDir(dst) || !File::Exists(dst)) {
+		*error = "Couldn't create " + dst.ToString();
+		return false;
+	}
+	std::vector<File::FileInfo> children;
+	if (!File::GetFilesInDir(src, &children, nullptr, File::GETFILES_GETHIDDEN)) {
+		*error = "Couldn't list " + src.ToString();
+		return false;
+	}
+	for (const auto &child : children) {
+		if (!FirmwareEntryNameOK(child.name)) {
+			*error = "Invalid firmware entry name";
+			return false;
+		}
+		if (!CopyFirmwareTreeVerified(child.fullName, dst / child.name, child.isDirectory, error, depth + 1))
+			return false;
+	}
+	return true;
+}
+
 static bool SwapStagingIntoPlace(const Path &nandRoot, const Path &staging, std::string *error) {
 	std::vector<File::FileInfo> entries;
-	if (!File::GetFilesInDir(staging, &entries) || entries.empty()) {
+	if (!File::GetFilesInDir(staging, &entries, nullptr, File::GETFILES_GETHIDDEN) || entries.empty()) {
 		*error = "Nothing to install - the staging directory is empty";
 		return false;
 	}
-
-	// Past this point the NAND is being rewritten. Everything that can fail has already been
-	// done, so the window where an interruption leaves a half-built NAND is these few renames.
-	if (!EraseInstalledFirmware(nandRoot, error)) {
-		return false;
-	}
-
-	for (const File::FileInfo &entry : entries) {
-		const Path destination = nandRoot / entry.name;
-		// EraseInstalledFirmware covers the three directories a firmware normally has; a loose
-		// top-level file wouldn't be one of them.
-		if (File::Exists(destination)) {
-			const bool removed = entry.isDirectory ? File::DeleteDirRecursively(destination) : File::Delete(destination);
-			if (!removed) {
-				*error = "Couldn't replace " + destination.ToString();
-				return false;
-			}
-		}
-		// MoveIfFast rather than Rename: the two are in different directories, which plain
-		// Rename refuses for content URIs, and this is the same-name case MoveIfFast handles.
-		if (!File::MoveIfFast(entry.fullName, destination)) {
-			*error = "Couldn't move " + entry.fullName.ToString() + " into place";
+	std::set<std::string> affected = { "flash0", "flash1", "ipl" };
+	for (const auto &entry : entries) {
+		if (!FirmwareEntryNameOK(entry.name) || entry.name == FIRMWARE_STAGING_DIR || entry.name == FIRMWARE_BACKUP_DIR) {
+			*error = "Invalid firmware top-level entry: " + entry.name;
 			return false;
 		}
+		affected.insert(entry.name);
 	}
-	return true;
+	std::vector<File::FileInfo> existing;
+	if (!File::GetFilesInDir(nandRoot, &existing, nullptr, File::GETFILES_GETHIDDEN)) {
+		*error = "Couldn't list existing NAND";
+		return false;
+	}
+	const Path backup = nandRoot / FIRMWARE_BACKUP_DIR;
+	if (File::Exists(backup) || !File::CreateDir(backup) || !File::Exists(backup)) {
+		*error = "Couldn't create NAND backup: " + backup.ToString();
+		return false;
+	}
+	std::map<std::string, bool> backedUp;
+	for (const auto &entry : existing) {
+		if (!affected.count(entry.name))
+			continue;
+		if (!CopyFirmwareTreeVerified(entry.fullName, backup / entry.name, entry.isDirectory, error)) {
+			// No installed data has been modified yet. Remove only this incomplete backup.
+			if (!File::DeleteDirRecursively(backup))
+				*error += "; incomplete backup retained at " + backup.ToString();
+			return false;
+		}
+		backedUp.emplace(entry.name, entry.isDirectory);
+	}
+	// If the app is interrupted from here on, never automatically discard the backup
+	// on the next install. Recovery can use the retained directory.
+	std::vector<std::string> touched;
+	bool ok = true;
+	for (const auto &name : affected) {
+		const Path dst = nandRoot / name;
+		if (backedUp.count(name) || File::Exists(dst)) {
+			// Refuse to delete anything that appeared after the verified backup.
+			if (!backedUp.count(name)) {
+				*error = "NAND changed during install: " + dst.ToString();
+				ok = false;
+				break;
+			}
+			touched.push_back(name);
+			if (!RemoveFirmwareEntry(dst) || File::Exists(dst)) {
+				*error = "Couldn't replace " + dst.ToString();
+				ok = false;
+				break;
+			}
+		}
+		auto entry = std::find_if(entries.begin(), entries.end(), [&](const File::FileInfo &e) { return e.name == name; });
+		if (entry != entries.end()) {
+			if (!backedUp.count(name))
+				touched.push_back(name);
+			if (!CopyFirmwareTreeVerified(entry->fullName, dst, entry->isDirectory, error)) {
+				ok = false;
+				break;
+			}
+		}
+	}
+	if (!ok) {
+		bool restored = true;
+		for (auto it = touched.rbegin(); it != touched.rend(); ++it) {
+			const Path dst = nandRoot / *it;
+			std::string restoreError;
+			if (!RemoveFirmwareEntry(dst) || File::Exists(dst)) {
+				restored = false;
+				continue;
+			}
+			auto saved = backedUp.find(*it);
+			if (saved != backedUp.end() && !CopyFirmwareTreeVerified(backup / *it, dst, saved->second, &restoreError)) {
+				ERROR_LOG(Log::Loader, "NAND restore failed: %s", restoreError.c_str());
+				restored = false;
+			}
+		}
+		if (!restored) {
+			*error += "; rollback incomplete; backup retained at " + backup.ToString();
+			ERROR_LOG(Log::Loader, "%s", error->c_str());
+			return false;
+		}
+		*error += "; previous NAND restored";
+	}
+	if (!File::DeleteDirRecursively(backup)) {
+		WARN_LOG(Log::Loader, "NAND backup retained at %s", backup.c_str());
+		if (!ok)
+			*error += "; backup retained at " + backup.ToString();
+	}
+	if (ok)
+		g_Config.iSceRegCategoryVersion = 1;
+	return ok;
 }
 
 bool InstallFirmware(const Path &updater, const Path &nandRoot, const PSARUnpackOptions &options, PSARUnpackStats *stats, std::string *error) {
@@ -1746,6 +1908,11 @@ bool InstallFirmware(const Path &updater, const Path &nandRoot, const PSARUnpack
 	// Unpack somewhere harmless first, so that everything below can refuse the install without
 	// having touched the firmware that's already there. Anything left over from an install that
 	// was interrupted has nothing to do with this one.
+	const Path backup = nandRoot / FIRMWARE_BACKUP_DIR;
+	if (File::Exists(backup)) {
+		*error = "Previous NAND backup retained; recover or move it before reinstalling: " + backup.ToString();
+		return false;
+	}
 	const Path staging = nandRoot / FIRMWARE_STAGING_DIR;
 	if (File::Exists(staging) && !File::DeleteDirRecursively(staging)) {
 		*error = "Couldn't clear " + staging.ToString();
@@ -1795,8 +1962,8 @@ bool InstallFirmware(const Path &updater, const Path &nandRoot, const PSARUnpack
 		g_Config.iSceRegCategoryVersion = SceRegCategoryVersionAfterInstall(g_Config.iSceRegCategoryVersion, SceRegCategoryVersionForFirmware(stats->firmwareVersion));
 	}
 
-	// Whether it worked or not, don't leave the staging copy behind.
-	if (File::Exists(staging) && !File::DeleteDirRecursively(staging)) {
+	// Keep the extracted firmware on failure for diagnostics and manual recovery.
+	if (ok && File::Exists(staging) && !File::DeleteDirRecursively(staging)) {
 		WARN_LOG(Log::Loader, "Couldn't clean up %s", staging.c_str());
 	}
 	return ok;
