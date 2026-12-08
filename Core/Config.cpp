@@ -328,6 +328,7 @@ static void OnAppSwitchModeChanged() {
 }
 
 static void OnSaveStateSlotCountChanged() {
+	g_Config.iCurrentStateSlot = std::clamp(g_Config.iCurrentStateSlot, 0, std::clamp(g_Config.iSaveStateSlotCount, 1, 999) - 1);
 	System_Notify(SystemNotification::UI);
 }
 
@@ -420,8 +421,8 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("StateUndoLastSaveSlot", SETTING(g_Config, iStateUndoLastSaveSlot), -5, CfgFlag::DEFAULT), // Start with an "invalid" value
 	ConfigSetting("RewindSnapshotInterval", SETTING(g_Config, iRewindSnapshotInterval), 0, CfgFlag::PER_GAME)
 		.Label(I18NCat::SYSTEM, "Rewind Snapshot Interval").Range(0, 60).Units("seconds").ZeroLabel("Off"),
-	ConfigSetting("SaveStateSlotCount", SETTING(g_Config, iSaveStateSlotCount), 5, CfgFlag::DEFAULT)
-		.Label(I18NCat::SYSTEM, "Savestate slot count").Range(1, 30).OnChanged(&OnSaveStateSlotCountChanged),
+	ConfigSetting("SaveStateSlotCount", SETTING(g_Config, iSaveStateSlotCount), 999, CfgFlag::DEFAULT)
+		.Label(I18NCat::SYSTEM, "Savestate slot count").Range(1, 999).OnChanged(&OnSaveStateSlotCountChanged),
 	ConfigSetting("ReportAccurateFreeStorageSpace", SETTING(g_Config, bReportAccurateFreeStorageSpace), false, CfgFlag::DEFAULT)
 		.Label(I18NCat::SYSTEM, "Report free storage space accurately"),
 
@@ -2200,7 +2201,8 @@ void Config::PostLoadCleanup() {
 	}
 
 	// Clamp save state slot count to somewhat sane limits.
-	iSaveStateSlotCount = std::clamp(iSaveStateSlotCount, 1, 100);
+	iSaveStateSlotCount = std::clamp(iSaveStateSlotCount, 1, 999);
+	iCurrentStateSlot = std::clamp(iCurrentStateSlot, 0, iSaveStateSlotCount - 1);
 
 	// Clamp values to a valid range. We limited it to 2 for a while, but there may still be uses for 3.
 	iInflightFrames = std::clamp(iInflightFrames, 1, 3);

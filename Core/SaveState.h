@@ -48,7 +48,7 @@ namespace SaveState {
 	void Init();
 	void Shutdown();
 
-	// Cycle through the 5 savestate slots
+	// Cycle through the configured savestate slots (up to 999).
 	void PrevSlot();
 	void NextSlot();
 
@@ -77,6 +77,9 @@ namespace SaveState {
 
 	// Just returns the current slot from config.
 	int GetCurrentSlot();
+	// Cached file listing; no per-slot disk queries.
+	std::vector<int> GetOccupiedSlots(std::string_view gamePrefix);
+	int GetNextEmptySlot(std::string_view gamePrefix, int start);
 
 	// Returns -1 if there's no oldest/newest slot.
 	int GetNewestSlot(std::string_view gamePrefix);

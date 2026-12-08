@@ -590,45 +590,37 @@ int g_screenshotFailures;
 	// Slot utilities
 
 	std::string AppendSlotTitle(const std::string &filename, const std::string &title) {
-		char slotChar = 0;
-		auto detectSlot = [&slotChar, filename](const std::string &ext) {
-			if (!endsWith(filename, std::string(".") + ext)) {
+		int slot = -1;
+		auto detectSlot = [&](const std::string &ext) {
+			const std::string suffix = "." + ext;
+			if (!endsWith(filename, suffix))
 				return false;
-			}
-
-			// Usually these are slots, let's check the slot # after the last '_'.
-			size_t slotNumPos = filename.find_last_of('_');
-			if (slotNumPos == filename.npos) {
+			const size_t pos = filename.find_last_of('_');
+			const size_t end = filename.size() - suffix.size();
+			if (pos == std::string::npos || end <= pos + 1 || end - pos - 1 > 3)
 				return false;
+			int n = 0;
+			for (size_t i = pos + 1; i < end; ++i) {
+				if (filename[i] < '0' || filename[i] > '9')
+					return false;
+				n = n * 10 + filename[i] - '0';
 			}
-
-			const size_t extLength = ext.length() + 1;
-			// If we take out the extension, '_', etc. we should be left with only a single digit.
-			if (slotNumPos + 1 + extLength != filename.length() - 1) {
+			if (n > 998)
 				return false;
-			}
-
-			slotChar = filename[slotNumPos + 1];
-			if (slotChar < '0' || slotChar > '8') {
-				return false;
-			}
-
-			// Change from zero indexed to human friendly.
-			slotChar++;
+			slot = n + 1;
 			return true;
 		};
-
-		if (detectSlot(STATE_EXTENSION)) {
-			return StringFromFormat("%s (%c)", title.c_str(), slotChar);
-		}
+		if (detectSlot(STATE_EXTENSION))
+			return StringFromFormat("%s (%d)", title.c_str(), slot);
 		if (detectSlot(UNDO_STATE_EXTENSION)) {
 			auto sy = GetI18NCategory(I18NCat::SYSTEM);
-			// Allow the number to be positioned where it makes sense.
-			std::string undo(sy->T("undo %c"));
-			return title + " (" + StringFromFormat(undo.c_str(), slotChar) + ")";
+			// Retain existing translations for the original single digit slots.
+			if (slot <= 9) {
+				std::string undo(sy->T("undo %c"));
+				return title + " (" + StringFromFormat(undo.c_str(), '0' + slot) + ")";
+			}
+			return StringFromFormat("%s (%s %d)", title.c_str(), "undo", slot);
 		}
-
-		// Couldn't detect, use the filename.
 		return title + " (" + filename + ")";
 	}
 
@@ -705,15 +697,15 @@ int g_screenshotFailures;
 	}
 
 	int GetCurrentSlot() {
-		return g_Config.iCurrentStateSlot;
+		return std::clamp(g_Config.iCurrentStateSlot, 0, std::clamp(g_Config.iSaveStateSlotCount, 1, 999) - 1);
 	}
 
 	void PrevSlot() {
-		g_Config.iCurrentStateSlot = (g_Config.iCurrentStateSlot - 1 + g_Config.iSaveStateSlotCount) % g_Config.iSaveStateSlotCount;
+		g_Config.iCurrentStateSlot = (GetCurrentSlot() - 1 + g_Config.iSaveStateSlotCount) % g_Config.iSaveStateSlotCount;
 	}
 
 	void NextSlot() {
-		g_Config.iCurrentStateSlot = (g_Config.iCurrentStateSlot + 1) % g_Config.iSaveStateSlotCount;
+		g_Config.iCurrentStateSlot = (GetCurrentSlot() + 1) % g_Config.iSaveStateSlotCount;
 	}
 
 	static void DeleteIfExists(const Path &fn) {
@@ -942,6 +934,28 @@ int g_screenshotFailures;
 
 	bool HasSaveInSlot(std::string_view gamePrefix, int slot) {
 		return SaveStateFileExists(gamePrefix, slot, STATE_EXTENSION);
+	}
+
+	std::vector<int> GetOccupiedSlots(std::string_view gamePrefix) {
+		RescanIfStale(gamePrefix);
+		std::vector<int> slots;
+		for (int i = 0; i < g_Config.iSaveStateSlotCount; ++i) {
+			if (g_files.find(GenerateSaveSlotFilename(gamePrefix, i, STATE_EXTENSION)) != g_files.end())
+				slots.push_back(i);
+		}
+		return slots;
+	}
+
+	int GetNextEmptySlot(std::string_view gamePrefix, int start) {
+		RescanIfStale(gamePrefix);
+		const int count = std::clamp(g_Config.iSaveStateSlotCount, 1, 999);
+		start = std::clamp(start, 0, count - 1);
+		for (int offset = 0; offset < count; ++offset) {
+			const int slot = (start + offset) % count;
+			if (!HasSaveInSlot(gamePrefix, slot) && !IsSlotSavePending(gamePrefix, slot))
+				return slot;
+		}
+		return -1;
 	}
 
 	bool HasUndoSaveInSlot(std::string_view gamePrefix, int slot) {

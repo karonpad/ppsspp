@@ -275,11 +275,11 @@ SaveSlotView::SaveSlotView(std::string_view saveStatePrefix, int slot, UI::Layou
 
 	screenshotFilename_ = SaveState::GenerateSaveSlotPath(saveStatePrefix_, slot, SaveState::SCREENSHOT_EXTENSION);
 
-	std::string number = StringFromFormat("%d", slot + 1);
+	std::string number = StringFromFormat("%03d", slot + 1);
 	Add(new Spacer(5));
 
 	// TEMP HACK: use some other view, like a Choice, themed differently to enable keyboard access to selection.
-	ClickableTextView *numberView = Add(new ClickableTextView(number, new LinearLayoutParams(40.0f, WRAP_CONTENT, 0.0f, Gravity::G_VCENTER)));
+	ClickableTextView *numberView = Add(new ClickableTextView(number, new LinearLayoutParams(58.0f, WRAP_CONTENT, 0.0f, Gravity::G_VCENTER)));
 	numberView->SetBig(true);
 	numberView->OnClick.Add([this](UI::EventParams &e) {
 		e.v = this;
@@ -458,13 +458,113 @@ void GamePauseScreen::OnVKey(VirtKey virtualKeyCode, bool down) {
 	}
 }
 
+
+namespace {
+constexpr int STATE_PAGE_SIZE = 10;
+}
+
+void GamePauseScreen::JumpSavestateSlot(int slot) {
+	if (slot < 0 || slot >= g_Config.iSaveStateSlotCount)
+		return;
+	g_Config.iCurrentStateSlot = slot;
+	RecreateViews();
+}
+
+void GamePauseScreen::EnterSavestateSlot() {
+	auto pa = GetI18NCategory(I18NCat::PAUSE);
+	System_InputBoxGetString(GetRequesterToken(), pa->T("ExperimentalStateJump", "Enter state slot number"),
+		std::to_string(SaveState::GetCurrentSlot() + 1), false, [this](std::string_view text, int) {
+		int n = 0;
+		if (text.empty() || text.size() > 3)
+			return;
+		for (char ch : text) {
+			if (ch < '0' || ch > '9')
+				return;
+			n = n * 10 + ch - '0';
+		}
+		if (n >= 1 && n <= g_Config.iSaveStateSlotCount)
+			JumpSavestateSlot(n - 1);
+		else
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid savestate slot", 3.0f);
+	});
+}
+
+void GamePauseScreen::PickSavestatePage() {
+	auto pa = GetI18NCategory(I18NCat::PAUSE);
+	std::vector<std::string> labels;
+	for (int i = 0; i < g_Config.iSaveStateSlotCount; i += STATE_PAGE_SIZE)
+		labels.push_back(StringFromFormat("%03d - %03d", i + 1, std::min(i + STATE_PAGE_SIZE, g_Config.iSaveStateSlotCount)));
+	screenManager()->push(new UI::ListPopupScreen(pa->T("ExperimentalStatePage", "Choose slot range"), labels,
+		SaveState::GetCurrentSlot() / STATE_PAGE_SIZE, [this](int index) {
+			if (index >= 0)
+				JumpSavestateSlot(index * STATE_PAGE_SIZE);
+		}));
+}
+
+void GamePauseScreen::PickSavestateSlot() {
+	auto pa = GetI18NCategory(I18NCat::PAUSE);
+	const auto slots = SaveState::GetOccupiedSlots(saveStatePrefix_);
+	if (slots.empty()) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, pa->T("ExperimentalStateNone", "No saved states"), 3.0f);
+		return;
+	}
+	std::vector<std::string> labels;
+	int selected = -1;
+	for (int slot : slots) {
+		if (slot == SaveState::GetCurrentSlot())
+			selected = (int)labels.size();
+		// Text-only list: no thumbnail or name-file I/O for hundreds of entries.
+		labels.push_back(StringFromFormat("%03d  %s", slot + 1, SaveState::GetSlotDateAsString(saveStatePrefix_, slot).c_str()));
+	}
+	screenManager()->push(new UI::ListPopupScreen(pa->T("ExperimentalStateSaved", "Saved slots"), labels, selected, [this, slots](int index) {
+		if (index >= 0 && index < (int)slots.size())
+			JumpSavestateSlot(slots[index]);
+	}));
+}
+
 void GamePauseScreen::CreateSavestateControls(UI::LinearLayout *leftColumnItems, UI::LinearLayout **extraRow) {
 	auto pa = GetI18NCategory(I18NCat::PAUSE);
 
 	using namespace UI;
 
 	leftColumnItems->SetSpacing(0.0);
-	for (int i = 0; i < g_Config.iSaveStateSlotCount; i++) {
+	const int count = std::clamp(g_Config.iSaveStateSlotCount, 1, 999);
+	const int current = SaveState::GetCurrentSlot();
+	const int first = current / STATE_PAGE_SIZE * STATE_PAGE_SIZE;
+	const int end = std::min(first + STATE_PAGE_SIZE, count);
+
+	// At most ten screenshot-backed controls are created, regardless of the slot limit.
+	auto *nav = leftColumnItems->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+	auto *prev = nav->Add(new Button("<", new LinearLayoutParams(0.0f, Gravity::G_VCENTER)));
+	prev->SetEnabled(first > 0);
+	prev->OnClick.Add([this, first](UI::EventParams &) { JumpSavestateSlot(first - STATE_PAGE_SIZE); });
+	auto *range = nav->Add(new Button(StringFromFormat("%03d-%03d / %03d", first + 1, end, count), new LinearLayoutParams(1.0f)));
+	range->OnClick.Add([this](UI::EventParams &) { PickSavestatePage(); });
+	auto *next = nav->Add(new Button(">", new LinearLayoutParams(0.0f, Gravity::G_VCENTER)));
+	next->SetEnabled(end < count);
+	next->OnClick.Add([this, end](UI::EventParams &) { JumpSavestateSlot(end); });
+
+	auto *quick = leftColumnItems->Add(new GridLayoutList(GridLayoutSettings(160, 48, 5), new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+	quick->Add(new Choice(pa->T("ExperimentalStateJump", "Enter state slot number")))->OnClick.Add([this](UI::EventParams &) { EnterSavestateSlot(); });
+	quick->Add(new Choice(pa->T("ExperimentalStateSaved", "Saved slots")))->OnClick.Add([this](UI::EventParams &) { PickSavestateSlot(); });
+	quick->Add(new Choice(pa->T("ExperimentalStateNewest", "Newest saved slot")))->OnClick.Add([this](UI::EventParams &) {
+		JumpSavestateSlot(SaveState::GetNewestSlot(saveStatePrefix_));
+	});
+	quick->Add(new Choice(pa->T("ExperimentalStateEmpty", "Next empty slot")))->OnClick.Add([this](UI::EventParams &) {
+		const int empty = SaveState::GetNextEmptySlot(saveStatePrefix_, SaveState::GetCurrentSlot());
+		if (empty >= 0)
+			JumpSavestateSlot(empty);
+		else
+			g_OSD.Show(OSDType::MESSAGE_INFO, "All savestate slots are occupied", 3.0f);
+	});
+	if (count < 999) {
+		leftColumnItems->Add(new Choice(pa->T("ExperimentalStateExpand", "Enable 999 slots")))->OnClick.Add([this](UI::EventParams &) {
+			g_Config.iSaveStateSlotCount = 999;
+			g_Config.Save("Enable 999 savestate slots");
+			RecreateViews();
+		});
+	}
+	for (int i = first; i < end; i++) {
 		SaveSlotView *slot = leftColumnItems->Add(new SaveSlotView(saveStatePrefix_, i, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Gravity::G_HCENTER, Margins(0))));
 		slot->SetPadding(Margins(6));
 		slot->OnStateLoaded.Handle(this, &GamePauseScreen::OnState);

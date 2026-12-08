@@ -56,6 +56,10 @@ protected:
 
 private:
 	void CreateSavestateControls(UI::LinearLayout *viewGroup, UI::LinearLayout **extraRow);
+	void JumpSavestateSlot(int slot);
+	void PickSavestateSlot();
+	void PickSavestatePage();
+	void EnterSavestateSlot();
 
 	void OnGameSettings(UI::EventParams &e);
 	void OnExit(UI::EventParams &e);
