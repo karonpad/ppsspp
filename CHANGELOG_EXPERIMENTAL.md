@@ -1,0 +1,138 @@
+# PPSSPP Experimental VSH — Changelog
+
+独自開発ブランチ `experimental-vsh` の変更履歴です。本家のバージョン番号・更新履歴とは別に管理します。以下のバージョンは独自機能の開発上の区分であり、GitタグやAPKの正式リリースを示すものではありません。
+
+## v0.6.1 — Build Fix
+
+### Fixed
+- 容量報告ヘルパーで `NotifyWrite` に渡す文字列の配列型と長さを保持するよう修正。
+- v0.6で発生したC++のコンパイルエラー（no matching member function for call to 'NotifyWrite'）に対処。
+
+### Status
+- 修正コミット済み。修正後のビルド・実機検証は未確認。
+
+Commit: [15b2866](https://github.com/karonpad/ppsspp/commit/15b28662e26f39e7ed2c0956b8e82ae0d743feba)
+
+## v0.6 — Extended Memory Stick Capacity
+
+### Added
+- 仮想メモリースティック容量を1〜16,384 GiB（16 TiB）に拡張。
+- メモステごとの容量設定、XMB管理画面からの直接入力。
+- 従来互換・XMBのみ拡張（標準）・全ソフトで拡張（実験的）の3モード。
+
+### Changed
+- ms0 / fatms0の容量取得処理を共通化し、従来の固定値に代わる容量報告を追加。
+- メモステの使用量と取得可能な実空き容量を反映。共有NAND・別メモステの管理領域を使用量集計から除外。
+- 容量集計結果を10秒間キャッシュ。容量の事前確保は行わない。
+
+### Fixed
+- セーブデータAPIの符号付き32ビットKiBフィールドを考慮し、報告値を約2 TiB以下に制限。
+
+### Status
+- v0.6のビルドでコンパイルエラーを確認。v0.6.1で修正。
+- 大容量設定と旧FW・ゲームの互換性は未検証。
+
+Commit: [f942d9a](https://github.com/karonpad/ppsspp/commit/f942d9aa684367c31071590f025d391c64cabba1)
+
+## v0.5.1 — Extended Save States
+
+### Added
+- ステートセーブを最大999枠に拡張（新規設定は999枠）。
+- 3桁表示、番号直接入力、範囲ジャンプ、保存済み一覧、最新・空きスロットへの移動。
+- 既存設定から999枠に拡張する操作、日本語UI。
+
+### Changed
+- サムネイル付き一覧を1ページ最大10件に変更。
+- 既存のファイル命名方式、名前変更、Undo機能を維持。
+
+### Status
+- 999枠の全機能・実機動作の検証状況は未確定。
+- 起動時の固定スロット自動ロード選択肢の拡張、XMB内でのステートセーブ解禁は対象外。
+
+Commit: [2e2f91a](https://github.com/karonpad/ppsspp/commit/2e2f91a4022542328e1881f42006a118e13ec4d3)
+
+## v0.5 — Combo Group Management
+
+### Added
+- NANDとメモステの組み合わせを最大999件登録。
+- 名前付け、選択、上書き、名前変更、削除。
+- 選択した環境への再起動による一括切り替え。
+- 2つの選択記録を交互に更新するジャーナル方式。
+
+### Compatibility
+- グループ削除時に参照先のNAND・メモステを削除しない。
+- 通常の環境切り替えは実機報告あり。異常終了時の復元は未検証。
+
+Commit: [a01c903](https://github.com/karonpad/ppsspp/commit/a01c90370ed43a752593a92f4e5ad1aea23a0aaa)
+
+## v0.4 — Multi Memory Stick Support
+
+### Added
+- 最大999の独立メモステスロット。
+- NAND・メモステの名前付け、番号指定、作成済み一覧。
+- メモステごとのデータ・設定管理と再起動による切り替え。
+- 日本語のスロット管理表示。
+
+### Changed
+- NANDを16枠から999枠に拡張。
+- 既存スロットのディレクトリ名を維持。
+
+Commits: [97369b0](https://github.com/karonpad/ppsspp/commit/97369b0cd062b53b3fc466ca4b95a31e8ac78db7), [b5bb507](https://github.com/karonpad/ppsspp/commit/b5bb50794db2ec4b1c8c42cbcdbac21700f58b0c)
+
+## v0.3 — Multi NAND Support
+
+### Added
+- 最大16の独立NANDスロット。
+- 複数FWの共存、選択・状態表示・選択状態の保存。
+- 既存NANDをスロット001として維持。
+
+Commit: [855fc4a](https://github.com/karonpad/ppsspp/commit/855fc4a187b5694d976fd627b8d25c0c6541b532)
+
+## v0.2 — Standalone Android Application
+
+### Added
+- Normal系Android APKの独立アプリID `org.ppsspp.experimentalvsh`。
+- 独自アプリ名、アプリ専用保存領域を優先。
+- 本家PPSSPPとの同時インストール。
+
+Commit: [4952558](https://github.com/karonpad/ppsspp/commit/4952558cac1bda3e19c5acbda117658bb0442cd4)
+
+## v0.1.2 — Firmware Installation Improvements
+
+### Fixed
+- Android SAF環境のFW再インストール・上書き処理を改善。
+- 検証付きコピー、既存FWバックアップ、失敗時の復元処理。
+- 復元に失敗した場合にバックアップを保持。
+
+Commit: [6e142d5](https://github.com/karonpad/ppsspp/commit/6e142d561515f28598e2bc1f51b88905bda86ae3)
+
+## v0.1.1 — Build Improvements
+
+### Fixed
+- 廃止されたGradleバージョン取得タスクに依存しないAndroidビルド処理。
+- APK成果物の収集・アップロード処理。
+
+Commit: [2303a72](https://github.com/karonpad/ppsspp/commit/2303a72d39f9eac7ea23bc3e435ba04123dac6a7)
+
+## v0.1 — Initial Experimental Revision
+
+### Added
+- FW 1.00以降のVSH起動試行を許可するよう制限を緩和。
+- 初期PSPファームウェアの動作検証環境。
+
+Commit: [b33c934](https://github.com/karonpad/ppsspp/commit/b33c9347dd36801dbbcd638c359c1d62152b6519)
+
+## Planned / 未実装
+
+- ゲームごとのコンビグループ指定。
+- NAND・メモステ・コンビ・ステートセーブの上限自由設定（縮小時は既存データを削除しない）。
+- 任意のファイル名によるステートセーブ・ロード。
+- 環境設定の分離強化。
+- 一括バックアップ・復元。
+- 互換性・安定性の改善。
+
+予定は変更される場合があります。
+
+## License
+
+Based on PPSSPP (GPL-2.0-or-later). See [LICENSE.TXT](LICENSE.TXT).
