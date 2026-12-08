@@ -76,8 +76,6 @@
 #include "Core/HLE/Plugins.h"
 #include "Input/KeyCodes.h"
 
-// TODO: Should actually report the real free space like we do in the savedata code.
-static constexpr int FAKE_FREE_SPACE = (1024 + 512) * 1024 * 1024;
 
 /*
 
@@ -1974,6 +1972,26 @@ struct DeviceSize {
 	u32_le sectorCount;
 };
 
+// The guest uses 32-bit cluster counts. With 32 KiB clusters our 16 TiB
+// virtual maximum fits; still saturate defensively before writing the ABI.
+static void ReportMemoryStickDeviceCapacity(u32 pointer, const char *tag) {
+	auto deviceSize = PSPPointer<DeviceSize>::Create(pointer);
+	if (!deviceSize.IsValid())
+		return;
+	const MemoryStickCapacity capacity = MemoryStick_GetDeviceCapacity();
+	constexpr u64 clusterSize = 32 * 1024;
+	constexpr u64 maxCount = 0xffffffffULL;
+	const u32 total = (u32)std::min(capacity.total / clusterSize, maxCount);
+	const u32 free = (u32)std::min(capacity.free / clusterSize, (u64)total);
+	deviceSize->maxClusters = total;
+	deviceSize->freeClusters = free;
+	// Preserve the existing devctl ABI convention (despite the field name).
+	deviceSize->maxSectors = total;
+	deviceSize->sectorSize = 512;
+	deviceSize->sectorCount = 64;
+	deviceSize.NotifyWrite(tag);
+}
+
 static u32 IoOpenFatSearch(u32 argAddr, int argLen);
 static u32 IoGetstatFatComponentPath(u32 argAddr, int argLen);
 static u32 IoOpenFatComponentPath(u32 argAddr, int argLen);
@@ -2227,24 +2245,8 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 			if (MemoryStick_State() != PSP_MEMORYSTICK_STATE_INSERTED) {
 				return hleLogError(Log::sceIo, SCE_KERNEL_ERROR_ERRNO_DEVICE_NOT_FOUND);
 			}
-			// TODO: Pretend we have a 2GB memory stick?  Should we check MemoryStick_FreeSpace?
 			if (Memory::IsValidRange(argAddr, 4) && argLen >= 4) {  // NOTE: not outPtr
-				u32 pointer = Memory::ReadUnchecked_U32(argAddr);
-				u32 sectorSize = 0x200;
-				u32 memStickSectorSize = 32 * 1024;
-				u32 sectorCount = memStickSectorSize / sectorSize;
-				
-				u64 freeSize = FAKE_FREE_SPACE;
-
-				auto deviceSize = PSPPointer<DeviceSize>::Create(pointer);
-				if (deviceSize.IsValid()) {
-					deviceSize->maxClusters = (u32)((freeSize * 95 / 100) / (sectorSize * sectorCount));
-					deviceSize->freeClusters = deviceSize->maxClusters;
-					deviceSize->maxSectors = deviceSize->maxClusters;
-					deviceSize->sectorSize = sectorSize;
-					deviceSize->sectorCount = sectorCount;
-					deviceSize.NotifyWrite("ms0:02425818");
-				}
+				ReportMemoryStickDeviceCapacity(Memory::ReadUnchecked_U32(argAddr), "ms0:02425818");
 
 				return hleLogDebug(Log::sceIo, 0);
 			} else {
@@ -2418,23 +2420,8 @@ static u32 sceIoDevctl(const char *name, int cmd, u32 argAddr, int argLen, u32 o
 			if (MemoryStick_State() != PSP_MEMORYSTICK_STATE_INSERTED) {
 				return hleLogError(Log::sceIo, SCE_KERNEL_ERROR_ERRNO_DEVICE_NOT_FOUND);
 			}
-			// TODO: Pretend we have a 2GB memory stick?  Should we check MemoryStick_FreeSpace?
 			if (Memory::IsValidRange(argAddr, 4) && argLen >= 4) {  // NOTE: not outPtr
-				u32 pointer = Memory::ReadUnchecked_U32(argAddr);
-				u32 sectorSize = 0x200;
-				u32 memStickSectorSize = 32 * 1024;
-				u32 sectorCount = memStickSectorSize / sectorSize;
-				u64 freeSize = FAKE_FREE_SPACE;
-
-				auto deviceSize = PSPPointer<DeviceSize>::Create(pointer);
-				if (deviceSize.IsValid()) {
-					deviceSize->maxClusters = (u32)((freeSize  * 95 / 100) / (sectorSize * sectorCount));
-					deviceSize->freeClusters = deviceSize->maxClusters;
-					deviceSize->maxSectors = deviceSize->maxClusters;
-					deviceSize->sectorSize = sectorSize;
-					deviceSize->sectorCount = sectorCount;
-					deviceSize.NotifyWrite("fatms0:02425818");
-				}
+				ReportMemoryStickDeviceCapacity(Memory::ReadUnchecked_U32(argAddr), "fatms0:02425818");
 				return hleLogDebug(Log::sceIo, 0);
 			} else {
 				return hleLogError(Log::sceIo, SCE_ERROR_MEMSTICK_DEVCTL_BAD_PARAMS);

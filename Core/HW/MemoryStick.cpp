@@ -32,6 +32,7 @@
 #include "Core/Compatibility.h"
 #include "Core/FileSystems/MetaFileSystem.h"
 #include "Core/HW/MemoryStick.h"
+#include "Core/Util/PathUtil.h"
 #include "Core/System.h"
 #include "Core/MIPS/MIPS.h"
 #include "Common/CommonTypes.h"
@@ -50,6 +51,13 @@ static std::mutex memstickCurrentUseLock;
 static uint64_t memstickCurrentUse = 0;
 static uint32_t memstickCurrentUseGeneration = 0;
 static std::atomic<uint32_t> memstickWriteGeneration{ 1 };
+// Cache device-wide accounting separately from the per-game savedata cache.
+static std::mutex deviceCapacityLock;
+static Path deviceCapacityRoot;
+static u64 deviceUsedBytes = 0;
+static u64 deviceHostFree = 0;
+static bool deviceHostFreeKnown = false;
+static double deviceCapacityScanTime = -1.0;
 
 enum FreeCalcStatus {
 	NONE,
@@ -120,6 +128,60 @@ static uint64_t ComputeSizeOfSavedataForGame(const Path &saveFolder, const std::
 	return space;
 }
 
+// The original slot's PSP directory also contains the shared NAND and other
+// memory-stick slots. Do not count those banks as files on the selected card.
+static u64 ComputeDeviceUse(const Path &root, const Path &psp, int depth = 0) {
+	std::vector<File::FileInfo> entries;
+	if (!File::GetFilesInDir(root, &entries))
+		return 0;
+	u64 used = 0;
+	for (const auto &entry : entries) {
+		const Path path = root / entry.name;
+		if (entry.name == "." || entry.name == "..")
+			continue;
+		if (root == psp && (entry.name == "NAND" || entry.name == "NAND-SLOTS" || entry.name == "MEMSTICK-SLOTS"))
+			continue;
+		u64 size = entry.size;
+		if (entry.isDirectory) {
+			// Inspect the PSP directory separately so its internal slot banks are excluded.
+			size = path == psp && depth == 0 ? ComputeDeviceUse(path, psp, depth + 1) : File::ComputeRecursiveDirectorySize(path);
+		}
+		// No supported virtual card exceeds this bound; saturate before adding.
+		constexpr u64 maximum = (u64)EXPERIMENTAL_MEMSTICK_MAX_GIB * 1024 * 1024 * 1024;
+		used += std::min(size, maximum - used);
+	}
+	return used;
+}
+
+MemoryStickCapacity MemoryStick_GetDeviceCapacity() {
+	const auto &flags = PSP_CoreParameter().compat.flags();
+	const bool xmb = PSP_CoreParameter().fileToStart.GetFilename() == "vshmain.prx";
+	const int mode = g_Config.iExperimentalMemstickCapacityMode;
+	// Preserve the old exact devctl result (including its 95% adjustment).
+	constexpr u64 legacy = (1536ULL * 1024 * 1024) * 95 / 100;
+	if (mode == 0 || (mode == 1 && !xmb) || (!xmb && (flags.ReportSmallMemstick || flags.MemstickFixedFree)))
+		return {legacy, legacy};
+
+	const u64 total = (u64)std::clamp(g_Config.iMemStickSizeGB, 1, EXPERIMENTAL_MEMSTICK_MAX_GIB) * 1024 * 1024 * 1024;
+	std::lock_guard<std::mutex> guard(deviceCapacityLock);
+	const Path root = g_Config.memStickDirectory;
+	const double now = time_now_d();
+	// Throttle directory scans and SAF queries even when the XMB polls every frame.
+	// Recount periodically to pick up files copied in externally.
+	if (deviceCapacityScanTime < 0.0 || root != deviceCapacityRoot || now - deviceCapacityScanTime >= 10.0) {
+		deviceCapacityRoot = root;
+		deviceUsedBytes = ComputeDeviceUse(root, GetPSPFolderOf(root));
+		int64_t free = 0;
+		deviceHostFreeKnown = free_disk_space(root, free) && free >= 0;
+		deviceHostFree = deviceHostFreeKnown ? (u64)free : 0;
+		deviceCapacityScanTime = time_now_d();
+	}
+	const u64 virtualFree = deviceUsedBytes < total ? total - deviceUsedBytes : 0;
+	// If the storage provider can't report real free space, fall back to the
+	// simulated capacity. Actual writes are still subject to host storage limits.
+	return {total, deviceHostFreeKnown ? std::min(virtualFree, deviceHostFree) : virtualFree};
+}
+
 u64 MemoryStick_FreeSpace(std::string gameID) {
 	double start = time_now_d();
 	INFO_LOG(Log::IO, "Calculating free disk space (%s)", gameID.c_str());
@@ -129,7 +191,12 @@ u64 MemoryStick_FreeSpace(std::string gameID) {
 	// Cap the memory stick size to avoid math errors when old games get sizes that were
 	// not planned for back then (even though 2GB cards were available.)
 	// We have a compat setting to make it even smaller for Harry Potter : Goblet of Fire, see #13266.
-	const u64 memStickSize = flags.ReportSmallMemstick ? smallMemstickSize : (u64)g_Config.iMemStickSizeGB * 1024 * 1024 * 1024;
+	const bool xmb = PSP_CoreParameter().fileToStart.GetFilename() == "vshmain.prx";
+	const bool expanded = g_Config.iExperimentalMemstickCapacityMode == 2 ||
+		(g_Config.iExperimentalMemstickCapacityMode == 1 && xmb);
+	const int maxGiB = expanded ? EXPERIMENTAL_MEMSTICK_MAX_GIB : 32;
+	const u64 memStickSize = flags.ReportSmallMemstick ? smallMemstickSize :
+		(u64)std::clamp(g_Config.iMemStickSizeGB, 1, maxGiB) * 1024 * 1024 * 1024;
 
 	// Assume the memory stick is only used to store savedata, for the current game only.
 	u64 currentUse;
@@ -175,7 +242,10 @@ u64 MemoryStick_FreeSpace(std::string gameID) {
 		INFO_LOG(Log::IO, "Reporting simulated free disk space: %llu", (unsigned long long)space);
 	}
 
-	return space;
+	// The savedata ABI contains signed 32-bit KiB fields. Do not wrap them
+	// negative at 2 TiB. Device capacity devctl has a wider cluster-based range.
+	constexpr u64 savedataAbiMax = 0x7fffffffULL * 1024;
+	return std::min(space, savedataAbiMax);
 }
 
 void MemoryStick_NotifyWrite() {
@@ -230,6 +300,12 @@ void MemoryStick_NotifyGameName(std::string gameID) {
 }
 
 void MemoryStick_Init() {
+	{
+		std::lock_guard<std::mutex> guard(deviceCapacityLock);
+		deviceCapacityScanTime = -1.0;
+	}
+	// Invalidate the old game's savedata-use cache too.
+	++memstickWriteGeneration;
 	if (g_Config.bMemStickInserted) {
 		memStickState = PSP_MEMORYSTICK_STATE_INSERTED;
 		memStickFatState = PSP_FAT_MEMORYSTICK_STATE_ASSIGNED;

@@ -261,6 +261,7 @@ static int DefaultUIScaleFactor() {
 #define SETTING_IDX(a, x, i) ConfigSettingOffset<std::remove_extent_t<decltype(CONFIG_BLOCK_TYPE(a)::x)>>{ (uint32_t)(offsetof(CONFIG_BLOCK_TYPE(a), x) + (i) * sizeof(std::remove_extent_t<decltype(CONFIG_BLOCK_TYPE(a)::x)>)) }
 
 // All relative to g_Config.
+static constexpr const char *experimentalMemstickCapacityModes[] = { "ExperimentalCapacityLegacy", "ExperimentalCapacityXMB", "ExperimentalCapacityAll" };
 static constexpr const char *autoLoadSaveStateNames[] = { "Off", "Oldest Save", "Newest Save", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5" };
 
 static constexpr const char *uiSoundStyleNames[] = { "PPSSPP", "PSP sounds" };
@@ -1555,7 +1556,9 @@ static constexpr ConfigSetting systemParamSettings[] = {
 	ConfigSetting("XmbCharsetAnsi", SETTING(g_Config, iXmbCharsetAnsi), 19, CfgFlag::DEFAULT),
 	ConfigSetting("XmbLockPassword", SETTING(g_Config, sXmbLockPassword), "0000", CfgFlag::DEFAULT),
 	ConfigSetting("MemStickSize", SETTING(g_Config, iMemStickSizeGB), 16, CfgFlag::DEFAULT)
-		.Label(I18NCat::SYSTEM, "Memory Stick size").Range(1, 32).Units("GB"),
+		.Label(I18NCat::SYSTEM, "Memory Stick size").Range(1, 16384).Units("GB"),
+	ConfigSetting("ExperimentalMemstickCapacityMode", SETTING(g_Config, iExperimentalMemstickCapacityMode), 1, CfgFlag::DEFAULT)
+		.Label(I18NCat::SYSTEM, "ExperimentalCapacityMode").Choices(experimentalMemstickCapacityModes),
 	ConfigSetting("FuseID", SETTING(g_Config, sFuseID), "", CfgFlag::DEFAULT),
 };
 
@@ -2201,6 +2204,8 @@ void Config::PostLoadCleanup() {
 	}
 
 	// Clamp save state slot count to somewhat sane limits.
+	iMemStickSizeGB = std::clamp(iMemStickSizeGB, 1, 16384);
+	iExperimentalMemstickCapacityMode = std::clamp(iExperimentalMemstickCapacityMode, 0, 2);
 	iSaveStateSlotCount = std::clamp(iSaveStateSlotCount, 1, 999);
 	iCurrentStateSlot = std::clamp(iCurrentStateSlot, 0, iSaveStateSlotCount - 1);
 

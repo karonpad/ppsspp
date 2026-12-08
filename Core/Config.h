@@ -288,6 +288,7 @@ public:
 	bool bRemoteTab;
 	bool bMemStickInserted;
 	int iMemStickSizeGB;
+	int iExperimentalMemstickCapacityMode;
 	bool bLoadPlugins;
 	int iAskForExitConfirmationAfterSeconds;
 	int iUIScaleFactor;  // In 8ths of powers of two.

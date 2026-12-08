@@ -54,6 +54,14 @@ MemStickFatState MemoryStick_FatState();
 void MemoryStick_SetState(MemStickState state);
 void MemoryStick_SetFatState(MemStickFatState state);
 
+// Device capacity reporting is separate from the game-specific savedata API.
+// All values here are bytes; the guest devctl converts to 32 KiB clusters.
+struct MemoryStickCapacity {
+	u64 total;
+	u64 free;
+};
+constexpr int EXPERIMENTAL_MEMSTICK_MAX_GIB = 16384;
+MemoryStickCapacity MemoryStick_GetDeviceCapacity();
 u64 MemoryStick_SectorSize();
 u64 MemoryStick_FreeSpace(std::string gameID);
 void MemoryStick_NotifyWrite();

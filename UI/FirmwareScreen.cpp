@@ -31,6 +31,7 @@
 #include "Common/UI/ViewGroup.h"
 
 #include "Core/Config.h"
+#include "Core/HW/MemoryStick.h"
 #include <functional>
 #include "Core/System.h"
 #include "Core/Util/PathUtil.h"
@@ -133,6 +134,10 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	else
 		comboInfo->Add(new TextView(sy->T("ExperimentalManualPair", "Manual combination"), ALIGN_LEFT, false));
 
+	ChoiceGroup *capacityInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalCapacityTitle", "Virtual Memory Stick capacity")));
+	capacityInfo->Add(new TextView(StringFromFormat("%d GiB (%.3g TiB)", g_Config.iMemStickSizeGB, g_Config.iMemStickSizeGB / 1024.0), ALIGN_LEFT, false));
+	capacityInfo->Add(new HintView(sy->T("ExperimentalCapacityHint", "No space is preallocated. Large capacity reports may overflow in old PSP software. Legacy mode preserves the original report.")));
+
 	if (!scanned_) {
 		auto mm = GetI18NCategory(I18NCat::MAINMENU);
 		list->Add(new TextView(mm->T("Loading..."), ALIGN_LEFT, false));
@@ -222,6 +227,51 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(combos, sy->T("ExperimentalSaveCombo", "Save current pair as combo"), [this]() { EditCombo(false); });
 	addSlotAction(combos, sy->T("ExperimentalRenameCombo", "Rename combo"), [this]() { EditCombo(true); });
 	addSlotAction(combos, sy->T("ExperimentalDeleteCombo", "Delete combo"), [this]() { RemoveCombo(); });
+
+	ChoiceGroup *capacityGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalCapacityTitle", "Virtual Memory Stick capacity")));
+	const int currentSize = g_Config.iMemStickSizeGB;
+	addSlotAction(capacityGroup, StringFromFormat("%s: %d GiB", std::string(sy->T("Memory Stick size")).c_str(), currentSize), [this]() {
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalCapacityInput", "Capacity in GiB (1-16384)"),
+			std::to_string(g_Config.iMemStickSizeGB), false, [this](std::string_view value, int) {
+			if (restartPending_ || PSP_IsInited() || scan_)
+				return;
+			int size = 0;
+			if (value.empty() || value.size() > 5)
+				return;
+			for (char ch : value) {
+				if (ch < '0' || ch > '9')
+					return;
+				size = size * 10 + ch - '0';
+			}
+			if (size < 1 || size > EXPERIMENTAL_MEMSTICK_MAX_GIB) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid capacity (1-16384 GiB)", 4.0f);
+				return;
+			}
+			g_Config.iMemStickSizeGB = size;
+			if (!g_Config.Save("Experimental memory stick capacity"))
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Couldn't save capacity setting", 4.0f);
+			RecreateViews();
+		});
+	});
+	std::vector<std::string> capacityModes{
+		std::string(sy->T("ExperimentalCapacityLegacy", "Legacy compatibility")),
+		std::string(sy->T("ExperimentalCapacityXMB", "Expanded XMB only")),
+		std::string(sy->T("ExperimentalCapacityAll", "Expanded all software (experimental)")),
+	};
+	const int currentMode = g_Config.iExperimentalMemstickCapacityMode;
+	const int selectedMode = currentMode >= 0 && currentMode < (int)capacityModes.size() ? currentMode : 1;
+	addSlotAction(capacityGroup, capacityModes[selectedMode], [this, capacityModes, selectedMode]() {
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalCapacityMode", "Capacity reporting mode"), capacityModes, selectedMode, [this](int index) {
+			if (index < 0 || index > 2 || restartPending_ || PSP_IsInited() || scan_)
+				return;
+			g_Config.iExperimentalMemstickCapacityMode = index;
+			if (!g_Config.Save("Experimental memory stick capacity mode"))
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Couldn't save capacity mode", 4.0f);
+			RecreateViews();
+		}));
+	});
 
 	ChoiceGroup *launchGroup = groups->Add(new ChoiceGroup());
 	Choice *launch = launchGroup->Add(new Choice(sy->T("Launch XMB"), ImageID("I_PLAY")));
