@@ -52,6 +52,7 @@ private:
 	void LaunchVSH();
 	void BrowseForUpdater();
 	void AskToErase();
+	void SwitchNandSlot(int slot);
 	// Scans (and first erases, if asked) on a worker thread, since the NAND can be on slow storage.
 	void StartScan(bool eraseFirst);
 

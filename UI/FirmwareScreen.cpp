@@ -118,6 +118,11 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	contentSettings->Add(new CheckBox(&g_Config.bAutoUpgradeFirmware, sy->T("Install or upgrade firmware from game discs"),
 		sy->T("AutoUpgradeFirmwareDesc", "Most game discs carry a firmware updater. Install it when there's no firmware yet, or when the disc's is newer.")));
 
+	ChoiceGroup *slotInfo = list->Add(new ChoiceGroup("Experimental NAND slots"));
+	slotInfo->Add(new TextView(StringFromFormat("Slot %02d / %02d", GetExperimentalNandSlot(), EXPERIMENTAL_NAND_SLOT_COUNT), ALIGN_LEFT, false))->SetBig(true);
+	slotInfo->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(nandRoot_)));
+	slotInfo->Add(new HintView("Each slot has independent firmware files. Game saves and PSP system preferences are still shared."));
+
 	if (!scanned_) {
 		auto mm = GetI18NCategory(I18NCat::MAINMENU);
 		list->Add(new TextView(mm->T("Loading..."), ALIGN_LEFT, false));
@@ -179,6 +184,17 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 			sy->T("XMBUnsupportedVersion", "Only firmware 6.61 can boot the XMB so far")));
 	}
 
+	ChoiceGroup *slotActions = groups->Add(new ChoiceGroup("NAND slot"));
+	const int slot = GetExperimentalNandSlot();
+	const bool canSwitch = !gameRunning && !scanning && scanned_ &&
+		g_Config.nandRootDirectory == GetExperimentalNandSlotPath(slot);
+	Choice *previous = slotActions->Add(new Choice("Previous slot"));
+	previous->SetEnabled(canSwitch && slot > 1);
+	previous->OnClick.Add([this, slot](UI::EventParams &) { SwitchNandSlot(slot - 1); });
+	Choice *next = slotActions->Add(new Choice("Next slot"));
+	next->SetEnabled(canSwitch && slot < EXPERIMENTAL_NAND_SLOT_COUNT);
+	next->OnClick.Add([this, slot](UI::EventParams &) { SwitchNandSlot(slot + 1); });
+
 	ChoiceGroup *launchGroup = groups->Add(new ChoiceGroup());
 	Choice *launch = launchGroup->Add(new Choice(sy->T("Launch XMB"), ImageID("I_PLAY")));
 
@@ -187,7 +203,7 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	launch->OnClick.Add([this](UI::EventParams &) {
 		LaunchVSH();
 	});
-	launch->SetEnabled(!gameRunning && info_.hasVsh && FirmwareVersionSupportsVSH(info_.version));
+	launch->SetEnabled(!gameRunning && !scanning && scanned_ && info_.hasVsh && FirmwareVersionSupportsVSH(info_.version));
 
 	if (System_GetPropertyBool(SYSPROP_HAS_FILE_BROWSER)) {
 		Choice *install = actions->Add(new Choice(iz->T("Install PSP firmware update"), ImageID("I_FOLDER_UPLOAD")));
@@ -235,6 +251,28 @@ void FirmwareScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 	// scanned it, so always rescan.
 	StartScan(false);
 	UITwoPaneBaseDialogScreen::dialogFinished(dialog, result);
+}
+
+void FirmwareScreen::SwitchNandSlot(int slot) {
+	if (PSP_IsInited() || scan_ || !scanned_ || slot == GetExperimentalNandSlot())
+		return;
+	std::string error;
+	if (!SelectExperimentalNandSlot(slot, &error)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, "NAND slot switch failed", error);
+		return;
+	}
+	// The registry schema is currently shared in PPSSPP's config; let the
+	// selected firmware initialize its schema instead of inheriting a newer one.
+	g_Config.iSceRegCategoryVersion = 1;
+	// Protect archived firmware from disc updates when changing slots.
+	g_Config.bAutoUpgradeFirmware = false;
+	if (!g_Config.Save("Experimental NAND slot switch"))
+		g_OSD.Show(OSDType::MESSAGE_WARNING, "NAND slot changed; settings could not be saved", 5.0f);
+	nandRoot_ = GetSysDirectory(DIRECTORY_NAND);
+	info_ = InstalledFirmwareInfo{};
+	scanned_ = false;
+	g_BackgroundAudio.SFX().ReloadSamples();
+	StartScan(false);
 }
 
 void FirmwareScreen::LaunchVSH() {

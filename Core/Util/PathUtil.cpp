@@ -102,6 +102,69 @@ Path GetPSPFolderOf(const Path &memStickDirectory) {
 	return memStickDirectory / "PSP";
 }
 
+// Changed only on the main thread with emulation stopped.
+static int experimentalNandSlot = 1;
+
+int GetExperimentalNandSlot() {
+	return experimentalNandSlot;
+}
+
+Path GetExperimentalNandSlotPath(int slot) {
+	const Path psp = GetPSPFolderOf(g_Config.memStickDirectory);
+	if (slot <= 1 || slot > EXPERIMENTAL_NAND_SLOT_COUNT)
+		return psp / "NAND";
+	return psp / "NAND-SLOTS" / StringFromFormat("slot-%02d", slot);
+}
+
+static Path ExperimentalNandSlotFile() {
+	return GetPSPFolderOf(g_Config.memStickDirectory) / "SYSTEM" / "experimental-nand-slot.txt";
+}
+
+void LoadExperimentalNandSlot() {
+	experimentalNandSlot = 1;
+	if (g_Config.memStickDirectory.empty())
+		return;
+	std::string saved;
+	if (!File::ReadBinaryFileToString(ExperimentalNandSlotFile(), &saved))
+		return;
+	for (int i = 1; i <= EXPERIMENTAL_NAND_SLOT_COUNT; ++i) {
+		if (saved == std::to_string(i)) {
+			experimentalNandSlot = i;
+			return;
+		}
+	}
+	WARN_LOG(Log::System, "Invalid experimental NAND slot marker; using slot 1");
+}
+
+bool SelectExperimentalNandSlot(int slot, std::string *error) {
+	if (slot < 1 || slot > EXPERIMENTAL_NAND_SLOT_COUNT || g_Config.memStickDirectory.empty()) {
+		*error = "Invalid NAND slot or memory stick not configured";
+		return false;
+	}
+	if (g_Config.nandRootDirectory != GetExperimentalNandSlotPath(experimentalNandSlot)) {
+		*error = "An external NAND override is active";
+		return false;
+	}
+	const Path target = GetExperimentalNandSlotPath(slot);
+	if (!File::CreateFullPath(target) || !File::IsDirectory(target)) {
+		*error = "Couldn't create NAND slot: " + target.ToString();
+		return false;
+	}
+	const Path marker = ExperimentalNandSlotFile();
+	const std::string value = std::to_string(slot);
+	std::string verified;
+	if (!File::CreateFullPath(marker.NavigateUp()) ||
+		!File::WriteDataToFile(false, value.data(), value.size(), marker) ||
+		!File::ReadBinaryFileToString(marker, &verified) || verified != value) {
+		*error = "Couldn't save NAND slot selection";
+		return false;
+	}
+	experimentalNandSlot = slot;
+	g_Config.nandRootDirectory = target;
+	INFO_LOG(Log::System, "Selected NAND slot %d: %s", slot, target.c_str());
+	return true;
+}
+
 Path GetSysDirectory(PSPDirectories directoryType) {
 	const Path &memStickDirectory = g_Config.memStickDirectory;
 	const Path pspDirectory = GetPSPFolderOf(memStickDirectory);
@@ -149,7 +212,7 @@ Path GetSysDirectory(PSPDirectories directoryType) {
 	case DIRECTORY_CUSTOM_OVERLAYS:
 		return PreferUpperCaseDir(pspDirectory, "OVERLAYS", "overlays");
 	case DIRECTORY_NAND:
-		return pspDirectory / "NAND";
+		return GetExperimentalNandSlotPath(experimentalNandSlot);
 
 	case DIRECTORY_MEMSTICK_ROOT:
 		return g_Config.memStickDirectory;

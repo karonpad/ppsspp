@@ -289,6 +289,7 @@ bool SwitchMemstickFolderTo(Path newMemstickFolder) {
 
 	// Save so the settings, at least, are transferred.
 	g_Config.memStickDirectory = newMemstickFolder;
+	LoadExperimentalNandSlot();
 	if (nandInMemstick) {
 		g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
 	}

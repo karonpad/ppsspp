@@ -52,6 +52,13 @@ Path FindConfigFile(const Path &searchPath, std::string_view baseFilename, bool 
 // parent acts as the root), anything else gets a PSP folder inside.
 Path GetPSPFolderOf(const Path &memStickDirectory);
 Path GetSysDirectory(PSPDirectories directoryType);
+
+// Experimental VSH: slot 1 preserves the original PSP/NAND layout.
+constexpr int EXPERIMENTAL_NAND_SLOT_COUNT = 16;
+int GetExperimentalNandSlot();
+Path GetExperimentalNandSlotPath(int slot);
+void LoadExperimentalNandSlot();
+bool SelectExperimentalNandSlot(int slot, std::string *error);
 bool CreateSysDirectories();
 Path GetGameConfigFilePath(const Path &searchPath, std::string_view gameId, bool *exists);
 bool TryUpdateSavedPath(Path *path);

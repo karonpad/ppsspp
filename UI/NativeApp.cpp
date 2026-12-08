@@ -824,7 +824,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		CreateSysDirectories();
 	}
 
-	// Mount a filesystem
+	// Restore the chosen NAND slot before resolving XMB shortcuts or mounting flash.
+	LoadExperimentalNandSlot();
 	g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
 
 	if (cache_dir && strlen(cache_dir)) {
