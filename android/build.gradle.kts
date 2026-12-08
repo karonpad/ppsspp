@@ -119,6 +119,7 @@ android {
 
 	defaultConfig {
 		applicationId = "org.ppsspp.ppsspp"
+		manifestPlaceholders["achievementsActionPrefix"] = "org.ppsspp.ppsspp"
 		// Access the git version info via the extension
 		if (gitVersionName != "unknown") {
 			println("INFO: Overriding Android Version Name, Code: $gitVersionName $gitVersionCode")
@@ -193,7 +194,9 @@ android {
 	productFlavors {
 		create("normal") {
 			isDefault = true
-			applicationId = "org.ppsspp.ppsspp"
+			// Independent Android app, keeping the JNI/Java namespace unchanged.
+			applicationId = "org.ppsspp.experimentalvsh"
+			manifestPlaceholders["achievementsActionPrefix"] = "org.ppsspp.experimentalvsh"
 			dimension = "variant"
 			externalNativeBuild {
 				cmake {

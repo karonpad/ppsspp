@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PPSSPP Experimental VSH</string>
+    <string name="shortcut_name">Experimental VSH shortcut</string>
+    <string name="shortcut_xmb_name">Experimental VSH XMB</string>
+</resources>

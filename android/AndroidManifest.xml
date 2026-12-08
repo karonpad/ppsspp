@@ -124,8 +124,8 @@
 			android:name=".AchievementsHostOverrideReceiver"
 			android:exported="true">
 			<intent-filter>
-				<action android:name="org.ppsspp.ppsspp.action.SET_ACHIEVEMENTS_HOST_OVERRIDE" />
-				<action android:name="org.ppsspp.ppsspp.action.CLEAR_ACHIEVEMENTS_HOST_OVERRIDE" />
+				<action android:name="${achievementsActionPrefix}.action.SET_ACHIEVEMENTS_HOST_OVERRIDE" />
+				<action android:name="${achievementsActionPrefix}.action.CLEAR_ACHIEVEMENTS_HOST_OVERRIDE" />
 			</intent-filter>
 		</receiver>
 		<!-- For sharing our files with other apps (System_ShareFile). Each share grants access to one file. -->
