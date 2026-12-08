@@ -425,7 +425,8 @@ void GamePauseScreen::update() {
 void GamePauseScreen::sendMessage(UIMessage message, const char *value) {
 	UIBaseDialogScreen::sendMessage(message, value);
 	if (message == UIMessage::SAVESTATE_SLOT_SAVED) {
-		// A save started before the screen opened has finished writing, so its slot needs updating.
+		// A completed save must invalidate even a provider's incomplete listing.
+		SaveState::Rescan(saveStatePrefix_);
 		RecreateViews();
 	}
 }
@@ -503,6 +504,13 @@ void GamePauseScreen::PickSavestatePage() {
 
 void GamePauseScreen::PickSavestateSlot() {
 	auto pa = GetI18NCategory(I18NCat::PAUSE);
+	// Re-read external files and probe the current page before building the
+	// text-only index, so a missing directory entry is not mistaken for an empty card.
+	SaveState::Rescan(saveStatePrefix_);
+	const int first = SaveState::GetCurrentSlot() / STATE_PAGE_SIZE * STATE_PAGE_SIZE;
+	const int end = std::min(first + STATE_PAGE_SIZE, g_Config.iSaveStateSlotCount);
+	for (int slot = first; slot < end; ++slot)
+		SaveState::HasSaveInSlot(saveStatePrefix_, slot);
 	const auto slots = SaveState::GetOccupiedSlots(saveStatePrefix_);
 	if (slots.empty()) {
 		g_OSD.Show(OSDType::MESSAGE_INFO, pa->T("ExperimentalStateNone", "No saved states"), 3.0f);
@@ -556,6 +564,10 @@ void GamePauseScreen::CreateSavestateControls(UI::LinearLayout *leftColumnItems,
 			JumpSavestateSlot(empty);
 		else
 			g_OSD.Show(OSDType::MESSAGE_INFO, "All savestate slots are occupied", 3.0f);
+	});
+	leftColumnItems->Add(new Choice(pa->T("ExperimentalStateRefresh", "Refresh saved states")))->OnClick.Add([this](UI::EventParams &) {
+		SaveState::Rescan(saveStatePrefix_);
+		RecreateViews();
 	});
 	if (count < 999) {
 		leftColumnItems->Add(new Choice(pa->T("ExperimentalStateExpand", "Enable 999 slots")))->OnClick.Add([this](UI::EventParams &) {

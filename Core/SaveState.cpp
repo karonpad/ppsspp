@@ -106,8 +106,10 @@ static StateRingbuffer rewindStates;
 
 // Updated by Rescan. This is to avoid calling Exists a lot of times, which could be slow
 // on some Android devices when we allow many save states.
-static double g_lastRescan = 0.0;
 static std::map<std::string, uint64_t, std::less<>> g_files;  // the value is the mod-time.
+static std::set<std::string, std::less<>> g_probedMissingFiles;
+static Path g_filesRoot;
+static std::string g_filesPrefix;
 // Set when a slot save finishes. That's on the emu thread, so the rescan is left to the next reader.
 static std::atomic<bool> g_filesStale;
 
@@ -897,35 +899,57 @@ int g_screenshotFailures;
 	}
 
 	void Rescan(std::string_view gamePrefix) {
-		// Currently nothing to do here.
-		// On Android this would be important to rescan the save state directory.
-		std::vector<File::FileInfo> file;
-
+		const Path root = GetSysDirectory(DIRECTORY_SAVESTATE);
 		std::string prefix(gamePrefix);
 		prefix += "_";
-
-		if (!File::GetFilesInDir(GetSysDirectory(DIRECTORY_SAVESTATE), &file, nullptr, 0, prefix)) {
-			ERROR_LOG(Log::System, "Failed to list savestate directory!");
-			return;
-		}
-
 		g_files.clear();
-		for (const auto &f : file) {
-			g_files[f.name] = f.mtime;
-		}
+		g_probedMissingFiles.clear();
+		g_filesRoot = root;
+		g_filesPrefix = gamePrefix;
 
-		g_lastRescan = time_now_d();
+		// SAF directory listings and prefix filtering may behave differently
+		// across document providers. Read the directory once, then match the
+		// exact expected filenames locally. Never reuse another game's cache.
+		std::vector<File::FileInfo> files;
+		const bool listed = File::GetFilesInDir(root, &files);
+		if (!listed) {
+			WARN_LOG(Log::System, "Failed to list savestate directory: %s", root.c_str());
+		}
+		for (const auto &file : files) {
+			if (!file.isDirectory && startsWith(file.name, prefix))
+				g_files[file.name] = file.mtime;
+		}
+		DEBUG_LOG(Log::System, "Savestate scan: %s (%d matching files, %d listed)", prefix.c_str(), (int)g_files.size(), (int)files.size());
 	}
 
 	static void RescanIfStale(std::string_view gamePrefix) {
-		if (g_filesStale.exchange(false)) {
+		if (g_filesStale.exchange(false) || g_filesPrefix != gamePrefix || g_filesRoot != GetSysDirectory(DIRECTORY_SAVESTATE))
 			Rescan(gamePrefix);
-		}
 	}
 
 	static bool SaveStateFileExists(std::string_view gamePrefix, int slot, const char *extension) {
 		RescanIfStale(gamePrefix);
-		return g_files.find(GenerateSaveSlotFilename(gamePrefix, slot, extension)) != g_files.end();
+		const std::string filename = GenerateSaveSlotFilename(gamePrefix, slot, extension);
+		if (g_files.find(filename) != g_files.end())
+			return true;
+		if (g_probedMissingFiles.find(filename) != g_probedMissingFiles.end())
+			return false;
+
+		// A provider can omit an existing document from its child listing.
+		// Check the exact path used by SaveSlot/LoadSlot as a fallback.
+		// Only queried slots are probed, not all 999 slots at once.
+		const Path path = g_filesRoot / filename;
+		File::FileInfo info{};
+		if (File::GetFileInfo(path, &info) && !info.isDirectory) {
+			g_files[filename] = info.mtime;
+			return true;
+		}
+		if (File::Exists(path)) {
+			g_files[filename] = 0;
+			return true;
+		}
+		g_probedMissingFiles.insert(filename);
+		return false;
 	}
 
 	bool IsSlotSavePending(std::string_view gamePrefix, int slot) {
@@ -1023,7 +1047,7 @@ int g_screenshotFailures;
 			auto iter = g_files.find(GenerateSaveSlotFilename(gamePrefix, i, STATE_EXTENSION));
 			if (iter != g_files.end()) {
 				int64_t mod = iter->second;
-				if (mod > newestTime) {
+				if (newestSlot < 0 || mod > newestTime) {
 					newestTime = mod;
 					newestSlot = i;
 				}
