@@ -657,9 +657,12 @@ void SavedataBrowser::Refresh() {
 	std::vector<SavedataButton *> savedataButtons;
 
 	std::vector<File::FileInfo> fileInfo;
-	GetFilesInDir(path_, &fileInfo, "ppst:");
-
+	// Obtain the directory before filtering. Both save folders and state
+	// files use this browser, and some SAF providers have incomplete listings.
+	const bool listed = File::GetFilesInDir(path_, &fileInfo);
 	for (size_t i = 0; i < fileInfo.size(); i++) {
+		if (!fileInfo[i].isDirectory && fileInfo[i].fullName.GetFileExtension() != ".ppst")
+			continue;
 		bool isState = !fileInfo[i].isDirectory;
 		bool isSaveData = false;
 		
@@ -681,7 +684,9 @@ void SavedataBrowser::Refresh() {
 	Add(group);
 
 	if (savedataButtons.empty()) {
-		group->Add(new TextView(sa->T("None yet. Things will appear here after you save.")));
+		group->Add(new TextView(listed ? sa->T("ExperimentalSaveListEmpty", "No saves detected. If files exist, refresh and verify the current Memory Stick.") :
+			sa->T("ExperimentalSaveListFailed", "Could not read the save directory. Existing saves may still be present.")));
+		group->Add(new TextView(path_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		gameList_ = nullptr;
 		noMatchView_ = nullptr;
 		searchingView_ = nullptr;
@@ -821,6 +826,10 @@ void SavedataScreen::CreateTabs() {
 
 void SavedataScreen::CreateExtraButtons(UI::ViewGroup *verticalLayout, int margins) {
 	using namespace UI;
+	auto sa = GetI18NCategory(I18NCat::SAVEDATA);
+	Choice *refresh = verticalLayout->Add(new Choice(sa->T("ExperimentalSaveListRefresh", "Refresh save lists"), new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 0.0f, Margins(0, 0, margins, margins))));
+	refresh->SetRoundCorners();
+	refresh->OnClick.Add([this](UI::EventParams &) { RecreateViews(); });
 	if (System_GetPropertyBool(SYSPROP_HAS_TEXT_INPUT_DIALOG)) {
 		auto di = GetI18NCategory(I18NCat::DIALOG);
 		Choice *searchButton = verticalLayout->Add(new Choice(di->T("Search"), ImageID("I_SEARCH"), new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 0.0f, Margins(0, 0, margins, margins))));

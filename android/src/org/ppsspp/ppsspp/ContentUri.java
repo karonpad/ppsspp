@@ -320,42 +320,149 @@ public class ContentUri {
 	// TODO: Replace with a proper query:
 	// * https://stackoverflow.com/q
 	// uestions/42186820/documentfile-is-very-slow
+	// Keep the normal fast query. Some Android providers return empty or
+	// incomplete child cursors although individual documents can be opened.
+	private static ArrayList<String> queryDirectory(Activity activity, Uri childrenUri, String prefix, boolean resolverOnly) throws Exception {
+		final String[] projection = {
+			DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+			DocumentsContract.Document.COLUMN_SIZE,
+			DocumentsContract.Document.COLUMN_FLAGS,
+			DocumentsContract.Document.COLUMN_MIME_TYPE,
+			DocumentsContract.Document.COLUMN_LAST_MODIFIED
+		};
+		final ArrayList<String> listing = new ArrayList<>();
+		try (Cursor cursor = resolverOnly
+			? activity.getContentResolver().query(childrenUri, projection, null, null, null)
+			: query(activity, childrenUri, projection)) {
+			if (cursor == null)
+				return null;
+			while (cursor.moveToNext()) {
+				final String row = cursorToString(cursor, prefix);
+				if (row != null)
+					listing.add(row);
+			}
+		}
+		return listing;
+	}
+
+	// Retry with only document IDs, then query each child separately.
+	// Close the child cursor before querying its documents.
+	private static ArrayList<String> queryDirectoryById(Activity activity, Uri tree, Uri childrenUri, String prefix) throws Exception {
+		final ArrayList<String> ids = new ArrayList<>();
+		try (Cursor cursor = activity.getContentResolver().query(childrenUri,
+			new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID}, null, null, null)) {
+			if (cursor == null)
+				return null;
+			while (cursor.moveToNext()) {
+				final String id = cursor.getString(0);
+				if (id != null)
+					ids.add(id);
+			}
+		}
+		final ArrayList<String> listing = new ArrayList<>();
+		for (String id : ids) {
+			final Uri child = DocumentsContract.buildDocumentUriUsingTree(tree, id);
+			if (EXTERNAL_STORAGE_AUTHORITY.equals(tree.getAuthority()) && prefix != null) {
+				final String name = id.substring(Math.max(id.lastIndexOf('/'), id.indexOf(':')) + 1);
+				if (!name.regionMatches(true, 0, prefix, 0, prefix.length()))
+					continue;
+			}
+			final String row = contentUriGetFileInfo(activity, child.toString());
+			if (row == null)
+				continue;
+			final String[] fields = row.split("\\|", -1);
+			if (fields.length == 4 && (prefix == null || fields[2].regionMatches(true, 0, prefix, 0, prefix.length())))
+				listing.add(row);
+		}
+		return listing;
+	}
+
+	// Last resort for the Android external-storage provider only. List names
+	// using ordinary filesystem access if Android already permits it, then
+	// verify each child through the originally selected SAF tree. No new
+	// permissions, writes or changes to the selected Memory Stick are made.
+	private static ArrayList<String> listAccessibleExternalDirectory(Activity activity, Uri tree, String documentId, String prefix) throws Exception {
+		if (!EXTERNAL_STORAGE_AUTHORITY.equals(tree.getAuthority()) || !isTreeUri(tree))
+			return null;
+		final String treeId = DocumentsContract.getTreeDocumentId(tree);
+		if (!documentId.equals(treeId) && !documentId.startsWith(treeId.endsWith(":") ? treeId : treeId + "/"))
+			return null;
+		final int colon = documentId.indexOf(':');
+		if (colon <= 0)
+			return null;
+		final String volumeId = documentId.substring(0, colon);
+		final String relative = documentId.substring(colon + 1);
+		File volumeRoot = "primary".equals(volumeId) ? Environment.getExternalStorageDirectory() : null;
+		if (volumeRoot == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+			final StorageManager manager = activity.getSystemService(StorageManager.class);
+			if (manager != null) {
+				for (StorageVolume volume : manager.getStorageVolumes()) {
+					if (volumeId.equalsIgnoreCase(volume.getUuid())) {
+						volumeRoot = volume.getDirectory();
+						break;
+					}
+				}
+			}
+		}
+		if (volumeRoot == null)
+			return null;
+		final File base = volumeRoot.getCanonicalFile();
+		final File directory = new File(base, relative).getCanonicalFile();
+		if (!directory.equals(base) && !directory.getPath().startsWith(base.getPath() + File.separator))
+			return null;
+		final String[] names = directory.list();
+		if (names == null)
+			return null;
+		final ArrayList<String> listing = new ArrayList<>();
+		for (String name : names) {
+			if (prefix != null && !name.regionMatches(true, 0, prefix, 0, prefix.length()))
+				continue;
+			final String childId = documentId + (documentId.endsWith(":") ? "" : "/") + name;
+			final Uri child = DocumentsContract.buildDocumentUriUsingTree(tree, childId);
+			final String row = contentUriGetFileInfo(activity, child.toString());
+			if (row != null)
+				listing.add(row);
+		}
+		return listing;
+	}
+
 	@Keep
 	@SuppressWarnings("unused")
 	public static String[] listContentUriDir(Activity activity, String uriString, String prefix) {
 		try {
-			Uri uri = Uri.parse(uriString);
-			final Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-				uri, DocumentsContract.getDocumentId(uri));
-			final ArrayList<String> listing = new ArrayList<>();
-
-			String[] projection = {
-				DocumentsContract.Document.COLUMN_DISPLAY_NAME,   // index 0
-				DocumentsContract.Document.COLUMN_SIZE,           // index 1
-				DocumentsContract.Document.COLUMN_FLAGS,          // index 2
-				DocumentsContract.Document.COLUMN_MIME_TYPE,      // index 3
-				DocumentsContract.Document.COLUMN_LAST_MODIFIED   // index 4
-			};
-
-			if (prefix != null) {
-				prefix = prefix.toLowerCase(Locale.ROOT);
-			}
-
-			try (Cursor c = query(activity, childrenUri, projection)) {
-				if (c == null) {
-					return new String[]{"X"};
-				}
-				while (c.moveToNext()) {
-					String str = cursorToString(c, prefix);
-					if (str != null) {
-						listing.add(str);
+			final Uri uri = Uri.parse(uriString);
+			final String documentId = DocumentsContract.isDocumentUri(activity, uri)
+				? DocumentsContract.getDocumentId(uri) : DocumentsContract.getTreeDocumentId(uri);
+			final Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(uri, documentId);
+			final String normalized = prefix == null || prefix.isEmpty() ? null : prefix.toLowerCase(Locale.ROOT);
+			boolean queried = false;
+			for (int attempt = 0; attempt < 4; ++attempt) {
+				try {
+					final ArrayList<String> listing;
+					if (attempt < 2)
+						listing = queryDirectory(activity, childrenUri, normalized, attempt == 1);
+					else if (attempt == 2)
+						listing = queryDirectoryById(activity, uri, childrenUri, normalized);
+					else
+						listing = listAccessibleExternalDirectory(activity, uri, documentId, normalized);
+					if (listing == null)
+						continue;
+					// Native listing is an additional recovery path, not proof
+					// that SAF successfully enumerated an empty folder.
+					if (attempt < 3)
+						queried = true;
+					if (!listing.isEmpty()) {
+						if (attempt != 0)
+							Log.w(TAG, "Directory listing recovered using fallback " + attempt + " (" + listing.size() + " entries)");
+						return listing.toArray(new String[0]);
 					}
+				} catch (Exception e) {
+					Log.w(TAG, "Directory listing attempt " + attempt + " failed", e);
 				}
 			}
-
-			return listing.toArray(new String[0]);
-		} catch (IllegalArgumentException e) {
-			return new String[]{"X"};
+			if (!queried)
+				Log.w(TAG, "All directory listing attempts failed: " + uriString);
+			return queried ? new String[0] : new String[]{"X"};
 		} catch (Exception e) {
 			Log.e(TAG, "listContentUriDir exception: " + e);
 			return new String[]{"X"};
