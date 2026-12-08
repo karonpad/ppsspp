@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.6.5**（ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.6.6**（ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -44,6 +44,18 @@ An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, in
 手動実行には対象リポジトリへの書き込み権限が必要です。一般利用者が本リポジトリのActionsを実行する必要はありません。フォーク側のビルドは本リポジトリから独立しています。
 
 修正後のビルドは古い実行の再実行ではなく、新規の Run workflow を使用してください。
+
+## Androidストレージ一覧の互換オプション / Optional storage listing compatibility
+
+v0.6.6のNormalDebug APKのみ、Android 11以降で「すべてのファイルへのアクセス」をユーザーが任意で許可できます。通常は許可不要で、従来のSAFを使用します。一覧取得が0件になる端末での検証用です。
+
+1. APKを上書きインストールし、Android設定の「特別なアプリアクセス」→「すべてのファイルへのアクセス」から PPSSPP Experimental VSH を選び、必要な場合のみ許可。
+2. アプリを完全終了して再起動し、セーブデータ・FWを再検索。
+3. 診断表示の `full=on treeGrant=yes` と `A3full` の件数を確認。
+
+許可は共有ストレージ全体への広い権限を持つため、必要な場合だけ有効化してください。アプリは自動で権限を要求せず、追加の一覧経路は既存の永続読み取り許可のあるSAFツリー内に限定し、各ファイルもSAFで確認します。元の保存先やファイルは変更しません。許可はAndroid設定から撤回できます。NormalReleaseなどにはこの追加権限を宣言しません。
+
+実機での復旧は未検証。Google Playでの配布用設定ではありません。
 
 ## 注意事項 / Disclaimer
 

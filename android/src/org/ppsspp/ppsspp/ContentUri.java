@@ -392,7 +392,21 @@ public class ContentUri {
 	// using ordinary filesystem access if Android already permits it, then
 	// verify each child through the originally selected SAF tree. No new
 	// permissions, writes or changes to the selected Memory Stick are made.
-	private static ArrayList<String> listAccessibleExternalDirectory(Activity activity, Uri tree, String documentId, String prefix, StringBuilder trace) throws Exception {
+	// The optional NormalDebug permission is never requested automatically.
+	// Even when granted, only use it to enumerate a previously selected SAF tree.
+	private static boolean hasFullAccessForSelectedTree(Activity activity, Uri tree) {
+		if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !Environment.isExternalStorageManager() ||
+			!EXTERNAL_STORAGE_AUTHORITY.equals(tree.getAuthority()) || !isTreeUri(tree))
+			return false;
+		final Uri root = DocumentsContract.buildTreeDocumentUri(tree.getAuthority(), DocumentsContract.getTreeDocumentId(tree));
+		for (UriPermission permission : activity.getContentResolver().getPersistedUriPermissions()) {
+			if (permission.isReadPermission() && root.equals(permission.getUri()))
+				return true;
+		}
+		return false;
+	}
+
+	private static ArrayList<String> listAccessibleExternalDirectory(Activity activity, Uri tree, String documentId, String prefix, StringBuilder trace, boolean requireComplete) throws Exception {
 		if (!EXTERNAL_STORAGE_AUTHORITY.equals(tree.getAuthority()) || !isTreeUri(tree))
 			return null;
 		final String treeId = DocumentsContract.getTreeDocumentId(tree);
@@ -419,7 +433,12 @@ public class ContentUri {
 			return null;
 		final File base = volumeRoot.getCanonicalFile();
 		final File directory = new File(base, relative).getCanonicalFile();
-		if (!directory.equals(base) && !directory.getPath().startsWith(base.getPath() + File.separator))
+		final int treeColon = treeId.indexOf(':');
+		if (treeColon <= 0 || !volumeId.equals(treeId.substring(0, treeColon)))
+			return null;
+		final File selectedRoot = new File(base, treeId.substring(treeColon + 1)).getCanonicalFile();
+		if ((!selectedRoot.equals(base) && !selectedRoot.getPath().startsWith(base.getPath() + File.separator)) ||
+			(!directory.equals(selectedRoot) && !directory.getPath().startsWith(selectedRoot.getPath() + File.separator)))
 			return null;
 		final String[] names = directory.list();
 		if (names == null) {
@@ -428,17 +447,24 @@ public class ContentUri {
 		}
 		trace.append(names.length).append('/');
 		final ArrayList<String> listing = new ArrayList<>();
+		int rejected = 0;
 		for (String name : names) {
 			if (prefix != null && !name.regionMatches(true, 0, prefix, 0, prefix.length()))
 				continue;
 			final String childId = documentId + (documentId.endsWith(":") ? "" : "/") + name;
 			final Uri child = DocumentsContract.buildDocumentUriUsingTree(tree, childId);
+			// SAF metadata confirmation is still mandatory; do not turn native
+			// filesystem access into an unrestricted replacement for SAF.
 			final String row = contentUriGetFileInfo(activity, child.toString());
 			if (row != null)
 				listing.add(row);
+			else
+				++rejected;
 		}
 		trace.append(listing.size());
-		return listing;
+		if (rejected > 0)
+			trace.append(" rejected=").append(rejected);
+		return requireComplete && rejected > 0 ? null : listing;
 	}
 
 	private static String[] directoryResult(ArrayList<String> rows, StringBuilder trace, boolean success) {
@@ -465,6 +491,24 @@ public class ContentUri {
 			trace.append(hasDocument ? "doc" : "tree");
 			final Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(uri, documentId);
 			final String normalized = prefix == null || prefix.isEmpty() ? null : prefix.toLowerCase(Locale.ROOT);
+			final boolean fullAccess = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager();
+			trace.append(" full=").append(fullAccess ? "on" : "off");
+			final boolean selectedTree = hasFullAccessForSelectedTree(activity, uri);
+			if (fullAccess)
+				trace.append(" treeGrant=").append(selectedTree ? "yes" : "no");
+			// With explicit permission, prefer complete native enumeration of
+			// the selected tree, but retain SAF for every individual document.
+			if (selectedTree) {
+				trace.append(" A3full=");
+				try {
+					final ArrayList<String> listing = listAccessibleExternalDirectory(activity, uri, documentId, normalized, trace, true);
+					if (listing != null)
+						return directoryResult(listing, trace, true);
+					trace.append(" fallback");
+				} catch (Exception e) {
+					trace.append(e.getClass().getSimpleName());
+				}
+			}
 			boolean queried = false;
 			for (int attempt = 0; attempt < 4; ++attempt) {
 				trace.append(" A").append(attempt).append('=');
@@ -476,7 +520,7 @@ public class ContentUri {
 					else if (attempt == 2)
 						listing = queryDirectoryById(activity, uri, childrenUri, normalized, trace);
 					else
-						listing = listAccessibleExternalDirectory(activity, uri, documentId, normalized, trace);
+						listing = listAccessibleExternalDirectory(activity, uri, documentId, normalized, trace, false);
 					if (listing == null) {
 						if (trace.length() == before)
 							trace.append("unavailable");
