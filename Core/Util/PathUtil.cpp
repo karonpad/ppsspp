@@ -322,8 +322,9 @@ bool SetExperimentalSlotName(ExperimentalSlotKind kind, int slot, std::string_vi
 }
 
 std::vector<int> ListExperimentalSlots(ExperimentalSlotKind kind) {
-	std::vector<int> slots{1};
-	const Path root = ExperimentalBasePSP() / (kind == ExperimentalSlotKind::Nand ? "NAND-SLOTS" : "MEMSTICK-SLOTS");
+	const bool nand = kind == ExperimentalSlotKind::Nand;
+	std::vector<int> slots{1, nand ? experimentalNandSlot : experimentalMemstickSlot};
+	const Path root = ExperimentalBasePSP() / (nand ? "NAND-SLOTS" : "MEMSTICK-SLOTS");
 	std::vector<File::FileInfo> dirs;
 	if (File::GetFilesInDir(root, &dirs)) {
 		for (const auto &dir : dirs) {
@@ -334,6 +335,31 @@ std::vector<int> ListExperimentalSlots(ExperimentalSlotKind kind) {
 				slots.push_back(slot);
 		}
 	}
+	// Recover known slots from independent metadata when the storage provider
+	// omits them from the directory listing. No 999-slot filesystem sweep.
+	auto addKnown = [&](int slot) {
+		if (slot <= 1 || slot > 999 || std::find(slots.begin(), slots.end(), slot) != slots.end())
+			return;
+		const Path path = nand ? GetExperimentalNandSlotPath(slot) : GetExperimentalMemstickSlotPath(slot);
+		if (File::IsDirectory(path))
+			slots.push_back(slot);
+	};
+	for (int index = 0; index < 2; ++index) {
+		SlotSelection selection;
+		if (ReadSelection(index, &selection))
+			addKnown(nand ? selection.nand : selection.memstick);
+	}
+	std::vector<File::FileInfo> names;
+	const Path namesRoot = SlotNamePath(kind, 1).GetDirectory();
+	if (File::GetFilesInDir(namesRoot, &names)) {
+		for (const auto &name : names) {
+			if (!name.isDirectory && name.name.size() == 12 && name.name.compare(0, 5, "slot-") == 0 &&
+				name.name.compare(8, 4, ".txt") == 0)
+				addKnown(ParseExperimentalSlot(std::string_view(name.name).substr(5, 3)));
+		}
+	}
+	for (const auto &combo : ListExperimentalCombos())
+		addKnown(nand ? combo.nand : combo.memstick);
 	std::sort(slots.begin(), slots.end());
 	slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
 	return slots;

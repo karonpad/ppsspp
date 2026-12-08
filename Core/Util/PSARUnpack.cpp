@@ -1236,27 +1236,26 @@ static bool ScanDirRecursive(const Path &dir, int *fileCount, u64 *totalSize) {
 	if (!File::GetFilesInDir(dir, &files)) {
 		return false;
 	}
+	bool complete = true;
 	for (const File::FileInfo &file : files) {
 		if (file.isDirectory) {
-			ScanDirRecursive(file.fullName, fileCount, totalSize);
+			if (!ScanDirRecursive(dir / file.name, fileCount, totalSize))
+				complete = false;
 		} else {
 			(*fileCount)++;
 			*totalSize += file.size;
 		}
 	}
-	return true;
+	return complete;
 }
 
-// Whether a directory holds anything at all, without walking into it. flash0's contents are always
-// in subdirectories (font/, kd/, vsh/, ...), so one listing settles "is anything installed".
-static bool DirHasEntries(const Path &dir) {
-	std::vector<File::FileInfo> files;
-	return File::GetFilesInDir(dir, &files) && !files.empty();
-}
-
-static int CountFilesInDir(const Path &dir) {
+// Count where possible, but distinguish an unreadable existing directory
+// from a legitimately absent directory (for example, an optional font folder).
+static int CountFilesInDir(const Path &dir, bool *incomplete) {
 	std::vector<File::FileInfo> files;
 	if (!File::GetFilesInDir(dir, &files)) {
+		if (File::IsDirectory(dir))
+			*incomplete = true;
 		return 0;
 	}
 	int count = 0;
@@ -1311,28 +1310,54 @@ static void ParseVersionTxt(std::string_view contents, InstalledFirmwareInfo *in
 void ReadInstalledFirmwareInfo(const Path &nandRoot, InstalledFirmwareInfo *info, bool countFiles) {
 	*info = InstalledFirmwareInfo{};
 
+	if (nandRoot.empty())
+		return;
 	const Path flash0 = nandRoot / "flash0";
+	// Direct reads are independent of the directory listing. In particular
+	// SAF can allow individual documents to be opened while returning an
+	// incomplete or empty children listing.
+	info->hasVsh = File::Exists(flash0 / "vsh/module/vshmain.prx");
+	std::string versionTxt;
+	const bool hasVersion = File::ReadTextFileToString(flash0 / "vsh/etc/version.txt", &versionTxt);
+	if (hasVersion)
+		ParseVersionTxt(versionTxt, info);
+	const bool hasKernel = File::Exists(flash0 / "kd/loadcore.prx") || File::Exists(flash0 / "kd/sysmem.prx");
+	const bool hasFont = File::Exists(flash0 / "font/ltn0.pgf");
+	const bool directEvidence = info->hasVsh || hasVersion || hasKernel || hasFont;
+
 	if (countFiles) {
 		for (const char *dir : { "flash0", "flash1", "ipl" }) {
-			ScanDirRecursive(nandRoot / dir, &info->fileCount, &info->totalSize);
+			const Path path = nandRoot / dir;
+			if (!ScanDirRecursive(path, &info->fileCount, &info->totalSize) &&
+				(File::IsDirectory(path) || (directEvidence && std::string_view(dir) == "flash0")))
+				info->scanIncomplete = true;
 		}
 		info->anythingInstalled = info->fileCount > 0;
 	} else {
-		// Cheap equivalent: an install always has files under flash0, so one listing settles it.
-		info->anythingInstalled = DirHasEntries(flash0);
+		std::vector<File::FileInfo> files;
+		if (!File::GetFilesInDir(flash0, &files) && (File::IsDirectory(flash0) || directEvidence))
+			info->scanIncomplete = true;
+		info->anythingInstalled = !files.empty();
 	}
-	if (!info->anythingInstalled) {
+	if (!info->anythingInstalled && directEvidence)
+		info->scanIncomplete = true;
+	info->anythingInstalled |= directEvidence;
+
+	// An existing NAND with an unreadable root is not proven empty.
+	if (!info->anythingInstalled && File::IsDirectory(nandRoot)) {
+		std::vector<File::FileInfo> rootEntries;
+		if (!File::GetFilesInDir(nandRoot, &rootEntries))
+			info->scanIncomplete = true;
+	}
+	if (!info->anythingInstalled)
 		return;
-	}
 
-	info->fontCount = CountFilesInDir(flash0 / "font");
-	info->kernelModuleCount = CountFilesInDir(flash0 / "kd");
-	info->hasVsh = File::Exists(flash0 / "vsh/module/vshmain.prx");
-
-	std::string versionTxt;
-	if (File::ReadTextFileToString(flash0 / "vsh/etc/version.txt", &versionTxt)) {
-		ParseVersionTxt(versionTxt, info);
-	}
+	info->fontCount = CountFilesInDir(flash0 / "font", &info->scanIncomplete);
+	info->kernelModuleCount = CountFilesInDir(flash0 / "kd", &info->scanIncomplete);
+	if ((hasKernel && info->kernelModuleCount == 0) || (hasFont && info->fontCount == 0))
+		info->scanIncomplete = true;
+	if (info->scanIncomplete)
+		WARN_LOG(Log::Loader, "Firmware listing incomplete at %s (direct VSH: %d, version: %s)", nandRoot.c_str(), (int)info->hasVsh, info->version.c_str());
 
 	// 3.x names them nandipl_psp1000.bin and nandipl_psp2000.ipl (psp02h in 4.x), 5.x on nandipl_01g.bin
 	// and so on. Older firmwares have one psp_ipl.bin or psp_nandipl.bin for every model.
@@ -1992,12 +2017,17 @@ bool AutoInstallFirmwareFromDisc() {
 	InstalledFirmwareInfo installed;
 	ReadInstalledFirmwareInfo(nandRoot, &installed, false);
 
+	// Never auto-replace a NAND whose contents could not be reliably inspected.
+	if (installed.scanIncomplete) {
+		WARN_LOG(Log::Loader, "NAND scan incomplete; skipping automatic firmware installation");
+		return false;
+	}
 	const int installedVersion = FirmwareVersionToInt(installed.version);
 	if (installedVersion != 0) {
 		if (discVersionNumber <= installedVersion) {
 			return false;
 		}
-	} else if (installed.kernelModuleCount > 0) {
+	} else if (installed.kernelModuleCount > 0 || installed.hasVsh) {
 		// A real firmware whose version.txt we couldn't read. Replacing it on every single boot,
 		// on the off chance that the disc's is newer, isn't worth it.
 		WARN_LOG(Log::Loader, "A firmware is installed but doesn't say which version it is. Leaving it alone.");

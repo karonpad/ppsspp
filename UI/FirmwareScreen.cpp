@@ -144,8 +144,13 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 		return;
 	}
 
+	if (info_.scanIncomplete) {
+		list->Add(new NoticeView(NoticeLevel::WARN, sy->T("ExperimentalFirmwareScanIncomplete", "Firmware scan incomplete"), sy->T("ExperimentalFirmwareScanHint", "Some directory entries could not be read. Existing files may still be present. Refresh before installing or deleting firmware.")));
+	}
+
 	if (!info_.anythingInstalled) {
-		list->Add(new NoticeView(NoticeLevel::INFO, sy->T("No firmware installed"), ""));
+		if (!info_.scanIncomplete)
+			list->Add(new NoticeView(NoticeLevel::INFO, sy->T("No firmware installed"), ""));
 		list->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(nandRoot_)));
 		return;
 	}
@@ -179,7 +184,8 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	if (fullFirmware || info_.hasVsh) {
 		content->Add(new InfoItem(sy->T("XMB (VSH)"), info_.hasVsh ? di->T("Yes") : di->T("No")));
 	}
-	content->Add(new InfoItem(st->T("Size"), NiceSizeFormat(info_.totalSize)));
+	if (!info_.scanIncomplete)
+		content->Add(new InfoItem(st->T("Size"), NiceSizeFormat(info_.totalSize)));
 }
 
 void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
@@ -217,6 +223,14 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(slotActions, sy->T("ExperimentalSlotList", "Select saved slot"), [this]() { ChooseSlot(false); });
 	addSlotAction(slotActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(false); });
 	addSlotAction(slotActions, sy->T("ExperimentalRenameSlot", "Rename current slot"), [this]() { RenameSlot(false); });
+	Choice *refresh = slotActions->Add(new Choice(sy->T("ExperimentalFirmwareRefresh", "Rescan firmware")));
+	refresh->SetEnabled(!restartPending_ && !gameRunning && !scanning);
+	refresh->OnClick.Add([this](UI::EventParams &) {
+		if (!restartPending_ && !PSP_IsInited() && !scan_) {
+			nandRoot_ = GetSysDirectory(DIRECTORY_NAND);
+			StartScan(false);
+		}
+	});
 	ChoiceGroup *msActions = groups->Add(new ChoiceGroup(sy->T("ExperimentalMemstickSlots", "Memory Stick users")));
 	addSlotAction(msActions, sy->T("ExperimentalSlotList", "Select saved slot"), [this]() { ChooseSlot(true); });
 	addSlotAction(msActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(true); });
@@ -288,7 +302,7 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 		install->OnClick.Add([this](UI::EventParams &) {
 			BrowseForUpdater();
 		});
-		install->SetEnabled(!restartPending_ && !gameRunning && !scanning);
+		install->SetEnabled(!restartPending_ && !gameRunning && !scanning && scanned_ && !info_.scanIncomplete);
 	}
 
 	if (info_.anythingInstalled) {
@@ -296,7 +310,7 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 		erase->OnClick.Add([this](UI::EventParams &) {
 			AskToErase();
 		});
-		erase->SetEnabled(!restartPending_ && !gameRunning && !scanning);
+		erase->SetEnabled(!restartPending_ && !gameRunning && !scanning && scanned_ && !info_.scanIncomplete);
 	}
 
 	if (System_GetPropertyBool(SYSPROP_HAS_OPEN_DIRECTORY)) {

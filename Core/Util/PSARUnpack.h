@@ -152,7 +152,8 @@ std::string VersionFromUpdaterTitle(std::string_view title);
 // we pulled off a game disc to a full firmware unpacked from an updater, so this reports what's
 // there rather than assuming one or the other.
 struct InstalledFirmwareInfo {
-	bool anythingInstalled = false;  // flash0/flash1 exist and hold at least one file.
+	bool anythingInstalled = false;  // Evidence of installed firmware files.
+	bool scanIncomplete = false;     // Directory listing failed or disagrees with direct file checks.
 	// From flash0:/vsh/etc/version.txt, which only a full firmware install has. Empty if all
 	// that's there is a partial install like the fonts.
 	std::string version;             // "6.60"
