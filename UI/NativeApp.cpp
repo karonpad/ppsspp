@@ -841,7 +841,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	// Note that if we don't have storage permission here, loading the config will
 	// fail and it will be set to the default. Later, we load again when we get permission.
 	g_Config.Load(cmdLineOptions.configFilename.c_str(), cmdLineOptions.controlsConfigFilename.c_str());
-	if (GetExperimentalMemstickSlot() != 1 || GetExperimentalNandSlot() != 1)
+	if (GetExperimentalMemstickSlot() != 1 || GetExperimentalNandSlot() != 1 || GetExperimentalActiveCombo() != 0)
 		g_Config.bAutoUpgradeFirmware = false;
 	System_Notify(SystemNotification::CONFIG_LOADED);
 

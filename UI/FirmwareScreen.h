@@ -57,6 +57,10 @@ private:
 	void EnterSlot(bool memstick);
 	void RenameSlot(bool memstick);
 	void SwitchMemstickSlot(int slot);
+	void ChooseCombo();
+	void EditCombo(bool renameOnly);
+	void RemoveCombo();
+	void ActivateCombo(int id);
 	bool restartPending_ = false;
 	// Scans (and first erases, if asked) on a worker thread, since the NAND can be on slow storage.
 	void StartScan(bool eraseFirst);

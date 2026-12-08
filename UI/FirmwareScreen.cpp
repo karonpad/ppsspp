@@ -31,6 +31,7 @@
 #include "Common/UI/ViewGroup.h"
 
 #include "Core/Config.h"
+#include <functional>
 #include "Core/System.h"
 #include "Core/Util/PathUtil.h"
 
@@ -125,6 +126,13 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	msInfo->Add(new TextView(StringFromFormat("%03d / 999 - %s", GetExperimentalMemstickSlot(), GetExperimentalSlotName(ExperimentalSlotKind::Memstick, GetExperimentalMemstickSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 	msInfo->Add(new HintView(sy->T("ExperimentalSlotsHint", "NAND and Memory Stick slots are independent. Switching Memory Stick users restarts the app.")));
 
+	ChoiceGroup *comboInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalCombos", "Combo profiles")));
+	ExperimentalCombo active;
+	if (ReadExperimentalCombo(GetExperimentalActiveCombo(), &active))
+		comboInfo->Add(new TextView(StringFromFormat("%03d - %s", active.id, active.name.c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+	else
+		comboInfo->Add(new TextView(sy->T("ExperimentalManualPair", "Manual combination"), ALIGN_LEFT, false));
+
 	if (!scanned_) {
 		auto mm = GetI18NCategory(I18NCat::MAINMENU);
 		list->Add(new TextView(mm->T("Loading..."), ALIGN_LEFT, false));
@@ -209,6 +217,12 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(msActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(true); });
 	addSlotAction(msActions, sy->T("ExperimentalRenameSlot", "Rename current slot"), [this]() { RenameSlot(true); });
 
+	ChoiceGroup *combos = groups->Add(new ChoiceGroup(sy->T("ExperimentalCombos", "Combo profiles")));
+	addSlotAction(combos, sy->T("ExperimentalChooseCombo", "Select combo (restart)"), [this]() { ChooseCombo(); });
+	addSlotAction(combos, sy->T("ExperimentalSaveCombo", "Save current pair as combo"), [this]() { EditCombo(false); });
+	addSlotAction(combos, sy->T("ExperimentalRenameCombo", "Rename combo"), [this]() { EditCombo(true); });
+	addSlotAction(combos, sy->T("ExperimentalDeleteCombo", "Delete combo"), [this]() { RemoveCombo(); });
+
 	ChoiceGroup *launchGroup = groups->Add(new ChoiceGroup());
 	Choice *launch = launchGroup->Add(new Choice(sy->T("Launch XMB"), ImageID("I_PLAY")));
 
@@ -263,7 +277,8 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 void FirmwareScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 	// Coming back from the installer, the NAND may well look different than it did when we
 	// scanned it, so always rescan.
-	StartScan(false);
+	if (!restartPending_ && !scan_)
+		StartScan(false);
 	UITwoPaneBaseDialogScreen::dialogFinished(dialog, result);
 }
 
@@ -371,6 +386,134 @@ void FirmwareScreen::SwitchMemstickSlot(int slot) {
 		restartPending_ = true;
 		System_RestartApp("");
 	}));
+}
+
+void FirmwareScreen::ChooseCombo() {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const auto combos = ListExperimentalCombos();
+	if (combos.empty()) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalNoCombos", "No saved combos"), 4.0f);
+		return;
+	}
+	std::vector<std::string> labels;
+	int selected = -1;
+	for (const auto &combo : combos) {
+		if (combo.id == GetExperimentalActiveCombo())
+			selected = (int)labels.size();
+		labels.push_back(StringFromFormat("%03d - %s [N:%03d / MS:%03d]", combo.id, combo.name.c_str(), combo.nand, combo.memstick));
+	}
+	screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalChooseCombo", "Select combo (restart)"), labels, selected, [this, combos](int index) {
+		if (index >= 0 && index < (int)combos.size())
+			ActivateCombo(combos[index].id);
+	}));
+}
+
+void FirmwareScreen::ActivateCombo(int id) {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	if (!g_Config.Save("Experimental combo switch")) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, "Couldn't save current user settings", 5.0f);
+		return;
+	}
+	std::string error;
+	if (!ScheduleExperimentalCombo(id, &error)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo switch failed", error);
+		return;
+	}
+	restartPending_ = true;
+	System_RestartApp("");
+}
+
+void FirmwareScreen::EditCombo(bool renameOnly) {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	auto di = GetI18NCategory(I18NCat::DIALOG);
+	ExperimentalCombo active;
+	std::string initial = "001 ";
+	if (renameOnly && ReadExperimentalCombo(GetExperimentalActiveCombo(), &active))
+		initial = StringFromFormat("%03d %s", active.id, active.name.c_str());
+	if (!renameOnly) {
+		const auto combos = ListExperimentalCombos();
+		int freeId = 1;
+		for (const auto &combo : combos) {
+			if (combo.id == freeId)
+				++freeId;
+			else if (combo.id > freeId)
+				break;
+		}
+		initial = StringFromFormat("%03d ", freeId <= 999 ? freeId : 1);
+	}
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalComboInput", "Enter number and name (e.g. 001 My PSP)"), initial, false,
+		[this, renameOnly](std::string_view value, int) {
+		if (restartPending_ || PSP_IsInited() || scan_)
+			return;
+		const size_t space = value.find(' ');
+		const int id = space == std::string_view::npos ? 0 : ParseExperimentalSlot(value.substr(0, space));
+		if (!id || space + 1 >= value.size()) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid combo number or name", 4.0f);
+			return;
+		}
+		ExperimentalCombo combo;
+		const bool exists = ReadExperimentalCombo(id, &combo);
+		if (renameOnly && !exists) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo not found", 4.0f);
+			return;
+		}
+		combo.id = id;
+		if (!renameOnly) {
+			combo.nand = GetExperimentalNandSlot();
+			combo.memstick = GetExperimentalMemstickSlot();
+		}
+		combo.name = std::string(value.substr(space + 1));
+		auto save = [this, combo]() {
+			if (restartPending_ || PSP_IsInited() || scan_)
+				return;
+			std::string error;
+			if (!SaveExperimentalCombo(combo, &error))
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo save failed", error);
+			else
+				RecreateViews();
+		};
+		if (exists && !renameOnly) {
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			auto di = GetI18NCategory(I18NCat::DIALOG);
+			screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalCombos", "Combo profiles"),
+				sy->T("ExperimentalReplaceCombo", "Replace this combo's saved pair? Slot data will not be changed."),
+				di->T("OK"), di->T("Cancel"), [save](bool yes) { if (yes) save(); }));
+		} else {
+			save();
+		}
+	});
+}
+
+void FirmwareScreen::RemoveCombo() {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalDeleteCombo", "Delete combo"), "", false,
+		[this](std::string_view value, int) {
+		const int id = ParseExperimentalSlot(value);
+		ExperimentalCombo combo;
+		if (!ReadExperimentalCombo(id, &combo)) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo not found", 4.0f);
+			return;
+		}
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		auto di = GetI18NCategory(I18NCat::DIALOG);
+		const std::string message = combo.name + "\n" + std::string(sy->T("ExperimentalDeleteComboConfirm", "Delete only this combo? NAND and Memory Stick data will be kept."));
+		screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalDeleteCombo", "Delete combo"), message,
+			di->T("Delete"), di->T("Cancel"), [this, id](bool yes) {
+			if (!yes || restartPending_ || PSP_IsInited() || scan_)
+				return;
+			std::string error;
+			if (!DeleteExperimentalCombo(id, &error))
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo delete failed", error);
+			RecreateViews();
+		}));
+	});
 }
 
 void FirmwareScreen::LaunchVSH() {

@@ -106,6 +106,7 @@ Path GetPSPFolderOf(const Path &memStickDirectory) {
 static int experimentalNandSlot = 1;
 static int experimentalMemstickSlot = 1;
 static Path experimentalMemstickBase;
+static int experimentalActiveCombo = 0;
 
 int ParseExperimentalSlot(std::string_view value) {
 	if (value.empty() || value.size() > 3)
@@ -130,6 +131,7 @@ int GetExperimentalMemstickSlot() {
 void SetExperimentalMemstickBase(const Path &base) {
 	experimentalMemstickBase = base;
 	experimentalMemstickSlot = 1;
+	experimentalActiveCombo = 0;
 }
 
 static Path ExperimentalBasePSP() {
@@ -153,14 +155,108 @@ static bool WriteVerifiedSlotText(const Path &path, std::string_view value) {
 		File::ReadBinaryFileToString(path, &readBack) && readBack == value;
 }
 
+// Two alternating selection records. Keep the previous complete record intact
+// until the new pair has been written and read back, even on SAF without rename.
+struct SlotSelection {
+	int generation = 0;
+	int nand = 1;
+	int memstick = 1;
+	int combo = 0;
+};
+static Path SelectionPath(int index) {
+	return ExperimentalBasePSP() / "SYSTEM" / StringFromFormat("experimental-selection-%d.txt", index);
+}
+static std::string EncodeSelection(const SlotSelection &s) {
+	return StringFromFormat("%09d:%03d:%03d:%03d\n", s.generation, s.nand, s.memstick, s.combo);
+}
+static int ParseDigits(std::string_view str) {
+	if (str.empty() || str.size() > 9)
+		return -1;
+	int number = 0;
+	for (char ch : str) {
+		if (ch < '0' || ch > '9')
+			return -1;
+		number = number * 10 + ch - '0';
+	}
+	return number;
+}
+static bool ReadSelection(int index, SlotSelection *s) {
+	std::string data;
+	if (!File::ReadBinaryFileToString(SelectionPath(index), &data) || data.size() != 22 ||
+		data[9] != ':' || data[13] != ':' || data[17] != ':' || data[21] != '\n')
+		return false;
+	const std::string_view v(data);
+	SlotSelection parsed;
+	parsed.generation = ParseDigits(v.substr(0, 9));
+	parsed.nand = ParseExperimentalSlot(v.substr(10, 3));
+	parsed.memstick = ParseExperimentalSlot(v.substr(14, 3));
+	parsed.combo = ParseDigits(v.substr(18, 3));
+	if (parsed.generation <= 0 || !parsed.nand || !parsed.memstick || parsed.combo < 0 ||
+		EncodeSelection(parsed) != data)
+		return false;
+	*s = parsed;
+	return true;
+}
+static int LatestSelection(SlotSelection *s) {
+	SlotSelection a, b;
+	const bool hasA = ReadSelection(0, &a);
+	const bool hasB = ReadSelection(1, &b);
+	if (!hasA && !hasB)
+		return -1;
+	if (hasA && (!hasB || a.generation >= b.generation)) {
+		*s = a;
+		return 0;
+	}
+	*s = b;
+	return 1;
+}
+static bool SelectionTargetsExist(const SlotSelection &s) {
+	return (s.nand == 1 || File::IsDirectory(GetExperimentalNandSlotPath(s.nand))) &&
+		File::IsDirectory(GetExperimentalMemstickSlotPath(s.memstick));
+}
+static bool LoadUsableSelection(SlotSelection *s) {
+	const int latest = LatestSelection(s);
+	if (latest < 0)
+		return false;
+	if (SelectionTargetsExist(*s))
+		return true;
+	WARN_LOG(Log::System, "Experimental selection target missing, trying previous pair");
+	return ReadSelection(1 - latest, s) && SelectionTargetsExist(*s);
+}
+static bool PersistSelection(int nand, int memstick, int combo, std::string *error) {
+	SlotSelection old;
+	const int latest = LatestSelection(&old);
+	if (old.generation >= 999999999) {
+		*error = "Selection generation limit reached";
+		return false;
+	}
+	SlotSelection next;
+	next.generation = old.generation + 1;
+	next.nand = nand;
+	next.memstick = memstick;
+	next.combo = combo;
+	if (!WriteVerifiedSlotText(SelectionPath(latest == 0 ? 1 : 0), EncodeSelection(next))) {
+		*error = "Couldn't save slot combination";
+		return false;
+	}
+	return true;
+}
+
 void LoadExperimentalMemstickSlot() {
 	SetExperimentalMemstickBase(g_Config.memStickDirectory);
 	if (experimentalMemstickBase.empty())
 		return;
-	std::string saved;
-	if (!File::ReadBinaryFileToString(MemstickSlotMarker(), &saved))
-		return;
-	const int slot = ParseExperimentalSlot(saved);
+	SlotSelection selection;
+	int slot = 1;
+	if (LoadUsableSelection(&selection)) {
+		slot = selection.memstick;
+		experimentalActiveCombo = selection.combo;
+	} else {
+		std::string saved;
+		if (!File::ReadBinaryFileToString(MemstickSlotMarker(), &saved))
+			return;
+		slot = ParseExperimentalSlot(saved);
+	}
 	if (slot > 1) {
 		const Path target = GetExperimentalMemstickSlotPath(slot);
 		if (File::IsDirectory(target)) {
@@ -182,10 +278,8 @@ bool ScheduleExperimentalMemstickSlot(int slot, std::string *error) {
 		*error = "Couldn't create memory stick slot: " + target.ToString();
 		return false;
 	}
-	if (!WriteVerifiedSlotText(MemstickSlotMarker(), std::to_string(slot))) {
-		*error = "Couldn't save memory stick slot selection";
+	if (!PersistSelection(experimentalNandSlot, slot, 0, error))
 		return false;
-	}
 	// Do not change the running config or its save destination. NativeShutdown
 	// saves the old user's settings; the next NativeInit selects the new user.
 	return true;
@@ -264,6 +358,13 @@ void LoadExperimentalNandSlot() {
 	experimentalNandSlot = 1;
 	if (g_Config.memStickDirectory.empty())
 		return;
+	SlotSelection selection;
+	if (LoadUsableSelection(&selection)) {
+		experimentalNandSlot = selection.nand;
+		experimentalActiveCombo = selection.combo;
+		return;
+	}
+	experimentalActiveCombo = 0;
 	std::string saved;
 	if (!File::ReadBinaryFileToString(ExperimentalNandSlotFile(), &saved))
 		return;
@@ -289,19 +390,115 @@ bool SelectExperimentalNandSlot(int slot, std::string *error) {
 		*error = "Couldn't create NAND slot: " + target.ToString();
 		return false;
 	}
-	const Path marker = ExperimentalNandSlotFile();
-	const std::string value = std::to_string(slot);
-	std::string verified;
-	if (!File::CreateFullPath(marker.NavigateUp()) ||
-		!File::WriteDataToFile(false, value.data(), value.size(), marker) ||
-		!File::ReadBinaryFileToString(marker, &verified) || verified != value) {
-		*error = "Couldn't save NAND slot selection";
+	if (!PersistSelection(slot, experimentalMemstickSlot, 0, error))
 		return false;
-	}
+	experimentalActiveCombo = 0;
 	experimentalNandSlot = slot;
 	g_Config.nandRootDirectory = target;
 	INFO_LOG(Log::System, "Selected NAND slot %d: %s", slot, target.c_str());
 	return true;
+}
+
+static Path ComboDirectory() {
+	return ExperimentalBasePSP() / "SYSTEM" / "EXPERIMENTAL-COMBOS";
+}
+static Path ComboFile(int id) {
+	return ComboDirectory() / StringFromFormat("combo-%03d.txt", id);
+}
+static bool ValidComboName(std::string_view name) {
+	if (name.empty() || name.size() > 180)
+		return false;
+	for (unsigned char ch : name) {
+		if (ch < 32 || ch == 127)
+			return false;
+	}
+	return true;
+}
+bool ReadExperimentalCombo(int id, ExperimentalCombo *combo) {
+	if (id < 1 || id > EXPERIMENTAL_COMBO_COUNT || GetExperimentalMemstickBase().empty())
+		return false;
+	std::string data;
+	if (!File::ReadBinaryFileToString(ComboFile(id), &data) || data.size() < 9 ||
+		data.size() > 188 || data[3] != ':' || data[7] != '\n')
+		return false;
+	ExperimentalCombo result;
+	result.id = id;
+	result.nand = ParseExperimentalSlot(std::string_view(data).substr(0, 3));
+	result.memstick = ParseExperimentalSlot(std::string_view(data).substr(4, 3));
+	result.name = data.substr(8);
+	if (!result.nand || !result.memstick || !ValidComboName(result.name))
+		return false;
+	*combo = result;
+	return true;
+}
+std::vector<ExperimentalCombo> ListExperimentalCombos() {
+	std::vector<ExperimentalCombo> combos;
+	if (GetExperimentalMemstickBase().empty())
+		return combos;
+	std::vector<File::FileInfo> files;
+	if (File::GetFilesInDir(ComboDirectory(), &files)) {
+		for (const auto &file : files) {
+			if (file.isDirectory || file.name.size() != 13 || file.name.compare(0, 6, "combo-") != 0 ||
+				file.name.compare(9, 4, ".txt") != 0)
+				continue;
+			ExperimentalCombo combo;
+			if (ReadExperimentalCombo(ParseExperimentalSlot(std::string_view(file.name).substr(6, 3)), &combo))
+				combos.push_back(combo);
+		}
+	}
+	std::sort(combos.begin(), combos.end(), [](const ExperimentalCombo &a, const ExperimentalCombo &b) { return a.id < b.id; });
+	return combos;
+}
+bool SaveExperimentalCombo(const ExperimentalCombo &combo, std::string *error) {
+	if (GetExperimentalMemstickBase().empty() || combo.id < 1 || combo.id > 999 ||
+		combo.nand < 1 || combo.nand > 999 || combo.memstick < 1 || combo.memstick > 999 ||
+		!ValidComboName(combo.name)) {
+		*error = "Invalid combo number or name (1-180 UTF-8 bytes)";
+		return false;
+	}
+	const std::string record = StringFromFormat("%03d:%03d\n", combo.nand, combo.memstick) + combo.name;
+	if (!WriteVerifiedSlotText(ComboFile(combo.id), record)) {
+		*error = "Couldn't save combo";
+		return false;
+	}
+	return true;
+}
+bool DeleteExperimentalCombo(int id, std::string *error) {
+	ExperimentalCombo combo;
+	if (!ReadExperimentalCombo(id, &combo) || !File::Delete(ComboFile(id))) {
+		*error = "Couldn't delete combo";
+		return false;
+	}
+	if (experimentalActiveCombo == id)
+		experimentalActiveCombo = 0;
+	return true;
+}
+int GetExperimentalActiveCombo() {
+	ExperimentalCombo combo;
+	if (ReadExperimentalCombo(experimentalActiveCombo, &combo) &&
+		combo.nand == experimentalNandSlot && combo.memstick == experimentalMemstickSlot)
+		return experimentalActiveCombo;
+	return 0;
+}
+bool ScheduleExperimentalCombo(int id, std::string *error) {
+	ExperimentalCombo combo;
+	if (!ReadExperimentalCombo(id, &combo)) {
+		*error = "Combo not found";
+		return false;
+	}
+	if (g_Config.nandRootDirectory != GetExperimentalNandSlotPath(experimentalNandSlot)) {
+		*error = "An external NAND override is active";
+		return false;
+	}
+	SlotSelection selection;
+	selection.nand = combo.nand;
+	selection.memstick = combo.memstick;
+	if (!SelectionTargetsExist(selection)) {
+		*error = "A referenced slot is missing; no changes made";
+		return false;
+	}
+	// Never change the live NAND or memory stick while the old config is active.
+	return PersistSelection(combo.nand, combo.memstick, combo.id, error);
 }
 
 Path GetSysDirectory(PSPDirectories directoryType) {

@@ -72,6 +72,20 @@ int GetExperimentalNandSlot();
 Path GetExperimentalNandSlotPath(int slot);
 void LoadExperimentalNandSlot();
 bool SelectExperimentalNandSlot(int slot, std::string *error);
+// Combo profiles reference existing slots; they never copy or delete slot data.
+struct ExperimentalCombo {
+	int id = 0;
+	int nand = 1;
+	int memstick = 1;
+	std::string name;
+};
+constexpr int EXPERIMENTAL_COMBO_COUNT = 999;
+bool ReadExperimentalCombo(int id, ExperimentalCombo *combo);
+std::vector<ExperimentalCombo> ListExperimentalCombos();
+bool SaveExperimentalCombo(const ExperimentalCombo &combo, std::string *error);
+bool DeleteExperimentalCombo(int id, std::string *error);
+int GetExperimentalActiveCombo();
+bool ScheduleExperimentalCombo(int id, std::string *error);
 bool CreateSysDirectories();
 Path GetGameConfigFilePath(const Path &searchPath, std::string_view gameId, bool *exists);
 bool TryUpdateSavedPath(Path *path);
