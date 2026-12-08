@@ -1974,7 +1974,8 @@ struct DeviceSize {
 
 // The guest uses 32-bit cluster counts. With 32 KiB clusters our 16 TiB
 // virtual maximum fits; still saturate defensively before writing the ABI.
-static void ReportMemoryStickDeviceCapacity(u32 pointer, const char *tag) {
+template <size_t tagLen>
+static void ReportMemoryStickDeviceCapacity(u32 pointer, const char (&tag)[tagLen]) {
 	auto deviceSize = PSPPointer<DeviceSize>::Create(pointer);
 	if (!deviceSize.IsValid())
 		return;
