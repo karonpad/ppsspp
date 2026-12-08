@@ -2,6 +2,15 @@
 
 独自開発ブランチ `experimental-vsh` の変更履歴です。本家のバージョン番号・更新履歴とは別に管理します。以下のバージョンは独自機能の開発上の区分であり、GitタグやAPKの正式リリースを示すものではありません。
 
+## v0.6.4.1 — Build Fix
+
+### Fixed
+- スロット名フォルダの取得に Path::NavigateUp() を使用し、std::string から Path への暗黙変換によるコンパイルエラーを修正。
+- Android SAF URIの親ディレクトリ取得にも対応する既存のPath APIを使用。
+
+### Status
+- ログで確認したコンパイルエラーへの修正。修正後のビルド・実機検証は未確認。
+
 ## v0.6.4 — Android Directory Listing Recovery
 
 ### Changed

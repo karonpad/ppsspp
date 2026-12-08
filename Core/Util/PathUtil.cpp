@@ -350,7 +350,7 @@ std::vector<int> ListExperimentalSlots(ExperimentalSlotKind kind) {
 			addKnown(nand ? selection.nand : selection.memstick);
 	}
 	std::vector<File::FileInfo> names;
-	const Path namesRoot = SlotNamePath(kind, 1).GetDirectory();
+	const Path namesRoot = SlotNamePath(kind, 1).NavigateUp();
 	if (File::GetFilesInDir(namesRoot, &names)) {
 		for (const auto &name : names) {
 			if (!name.isDirectory && name.name.size() == 12 && name.name.compare(0, 5, "slot-") == 0 &&
