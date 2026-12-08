@@ -1,5 +1,6 @@
 #include <inttypes.h>
 #include <mutex>
+#include <map>
 
 #include "Common/File/AndroidStorage.h"
 #include "Common/Data/Encoding/Utf8.h"
@@ -303,12 +304,30 @@ bool Android_FileExists(const std::string &fileUri) {
 	return exists;
 }
 
+// A small, bounded diagnostic cache. Values contain counts, not file names.
+static std::mutex listingDiagnosticLock;
+static std::map<std::string, std::string> listingDiagnostics;
+
+static void StoreListingDiagnostic(const std::string &uri, const std::string &report) {
+	std::lock_guard<std::mutex> guard(listingDiagnosticLock);
+	if (listingDiagnostics.size() >= 128 && listingDiagnostics.find(uri) == listingDiagnostics.end())
+		listingDiagnostics.erase(listingDiagnostics.begin());
+	listingDiagnostics[uri] = report;
+}
+
+std::string Android_GetListingDiagnostic(const std::string &uri) {
+	std::lock_guard<std::mutex> guard(listingDiagnosticLock);
+	auto it = listingDiagnostics.find(uri);
+	return it == listingDiagnostics.end() ? std::string() : it->second;
+}
+
 std::vector<File::FileInfo> Android_ListContentUri(const std::string &uri, const std::string &prefix, bool *exists) {
 	auto env = getEnv();
 	JNILocalFrame frame(env);
 	jobject activity = AcquireActivity(env);
 	if (!activity) {
 		*exists = false;
+		StoreListingDiagnostic(uri, "JNI: no activity");
 		return {};
 	}
 	*exists = true;
@@ -320,6 +339,7 @@ std::vector<File::FileInfo> Android_ListContentUri(const std::string &uri, const
 	jobject retval = env->CallStaticObjectMethod(g_classContentUri, listContentUriDir, activity, param, filenamePrefix);
 	if (CheckJavaException(env, __FUNCTION__)) {
 		*exists = false;
+		StoreListingDiagnostic(uri, "JNI: exception");
 		return {};
 	}
 
@@ -327,28 +347,37 @@ std::vector<File::FileInfo> Android_ListContentUri(const std::string &uri, const
 	std::vector<File::FileInfo> items;
 	if (!fileList) {
 		*exists = false;
+		StoreListingDiagnostic(uri, "JNI: null array");
 		return items;
 	}
+	std::string diagnostic;
+	int rejected = 0;
 	int size = env->GetArrayLength(fileList);
 	for (int i = 0; i < size; i++) {
 		jstring str = (jstring)env->GetObjectArrayElement(fileList, i);
 		if (!str) {
+			++rejected;
 			continue;
 		}
 		std::string line = GetJavaString(env, str);
 		File::FileInfo info{};
 		if (line == "X") {
-			// Indicates an exception thrown, uri doesn't exist.
 			*exists = false;
+		} else if (!line.empty() && line.front() == '!') {
+			diagnostic = line.substr(1);
 		} else if (ParseFileInfo(line, &info)) {
 			// We can just reconstruct the URI.
 			info.fullName = Path(uri) / info.name;
 			items.push_back(info);
+		} else {
+			++rejected;
 		}
 		// Don't leave these to the frame, there can be thousands.
 		env->DeleteLocalRef(str);
 	}
 
+	diagnostic += StringFromFormat(" | JNI array=%d parsed=%d rejected=%d", size, (int)items.size(), rejected);
+	StoreListingDiagnostic(uri, diagnostic);
 	double elapsed = time_now_d() - start;
 	double threshold = 0.1;
 	if (elapsed >= threshold) {

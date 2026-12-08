@@ -393,7 +393,7 @@ std::vector<File::FileInfo> ApplyFilter(std::vector<File::FileInfo> files, const
 	auto pred = [&](const File::FileInfo &info) {
 		// WARNING: Keep in mind that if we return true here, the files is REMOVED from the list.
 		// It's not retain_if.
-		if (!startsWith(info.name, prefix)) {
+		if (!prefix.empty() && !startsWith(info.name, prefix)) {
 			return true;
 		}
 		if (info.isDirectory || !extensionFilter)

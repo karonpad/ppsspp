@@ -19,6 +19,7 @@
 #include "Common/System/OSD.h"
 #include "Common/Data/Text/Parsers.h"
 #include "Common/Log.h"
+#include "Common/File/AndroidStorage.h"
 #include "Common/StringUtils.h"
 #include "Common/System/Request.h"
 #include "Common/System/System.h"
@@ -146,6 +147,13 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 
 	if (info_.scanIncomplete) {
 		list->Add(new NoticeView(NoticeLevel::WARN, sy->T("ExperimentalFirmwareScanIncomplete", "Firmware scan incomplete"), sy->T("ExperimentalFirmwareScanHint", "Some directory entries could not be read. Existing files may still be present. Refresh before installing or deleting firmware.")));
+		if (nandRoot_.Type() == PathType::CONTENT_URI) {
+			for (const char *dir : {"flash0", "flash0/font"}) {
+				const std::string diagnostic = Android_GetListingDiagnostic((nandRoot_ / dir).ToString());
+				if (!diagnostic.empty())
+					list->Add(new TextView(std::string(dir) + ": " + diagnostic, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			}
+		}
 	}
 
 	if (!info_.anythingInstalled) {
@@ -180,7 +188,10 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	const bool fullFirmware = info_.kernelModuleCount > 0;
 
 	ChoiceGroup *content = list->Add(new ChoiceGroup(sy->T("Contents")));
-	content->Add(new InfoItem(sy->T("Fonts"), info_.fontCount));
+	if (!info_.scanIncomplete || info_.fontCount > 0)
+		content->Add(new InfoItem(sy->T("Fonts"), info_.fontCount));
+	else
+		content->Add(new InfoItem(sy->T("Fonts"), sy->T("ExperimentalFirmwareCountUnknown", "Unknown (scan incomplete)")));
 	if (fullFirmware || info_.hasVsh) {
 		content->Add(new InfoItem(sy->T("XMB (VSH)"), info_.hasVsh ? di->T("Yes") : di->T("No")));
 	}

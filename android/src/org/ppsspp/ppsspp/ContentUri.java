@@ -218,36 +218,30 @@ public class ContentUri {
 		}
 	}
 
+	// Providers are not required to expose cursor columns in the requested order.
+	// Use the actual column names rather than interpreting another column as flags.
 	private static String cursorToString(Cursor c, String prefixLowercase) {
-		final int flags = c.getInt(2);
-		// Filter out any virtual or partial nonsense.
-		// There's a bunch of potentially-interesting flags here btw,
-		// to figure out how to set access flags better, etc.
-		// Like FLAG_SUPPORTS_WRITE etc.
-		if ((flags & (DocumentsContract.Document.FLAG_PARTIAL | DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT)) != 0) {
+		final int nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+		final int mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
+		final int flagCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_FLAGS);
+		final int sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE);
+		final int timeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+		if (nameCol < 0 || mimeCol < 0)
 			return null;
-		}
-		final String documentName = c.getString(0);
-		if (documentName == null) {
+		final int flags = flagCol < 0 || c.isNull(flagCol) ? 0 : c.getInt(flagCol);
+		if ((flags & (DocumentsContract.Document.FLAG_PARTIAL | DocumentsContract.Document.FLAG_VIRTUAL_DOCUMENT)) != 0)
 			return null;
-		}
-		if (prefixLowercase != null && !prefixLowercase.isEmpty()) {
-			// Filter by prefix, case insensitive.
-			if (!documentName.regionMatches(true, 0, prefixLowercase, 0, prefixLowercase.length())) {
-				return null;
-			}
-		}
-
-		final String mimeType = c.getString(3);
+		final String documentName = c.getString(nameCol);
+		final String mimeType = c.getString(mimeCol);
+		if (documentName == null || documentName.isEmpty() || mimeType == null)
+			return null;
+		if (prefixLowercase != null && !prefixLowercase.isEmpty() &&
+			!documentName.regionMatches(true, 0, prefixLowercase, 0, prefixLowercase.length()))
+			return null;
 		final boolean isDirectory = DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType);
-		final long size = isDirectory ? 0 : c.getLong(1);
-		final long lastModified = c.getLong(4);
-
-		String str = "F|";
-		if (isDirectory) {
-			str = "D|";
-		}
-		return str + size + "|" + documentName + "|" + lastModified;
+		final long size = isDirectory || sizeCol < 0 || c.isNull(sizeCol) ? 0 : Math.max(0L, c.getLong(sizeCol));
+		final long lastModified = timeCol < 0 || c.isNull(timeCol) ? 0 : Math.max(0L, c.getLong(timeCol));
+		return (isDirectory ? "D|" : "F|") + size + "|" + documentName + "|" + lastModified;
 	}
 
 	private static long directorySizeRecursion(Activity activity, Uri uri) {
@@ -322,7 +316,7 @@ public class ContentUri {
 	// uestions/42186820/documentfile-is-very-slow
 	// Keep the normal fast query. Some Android providers return empty or
 	// incomplete child cursors although individual documents can be opened.
-	private static ArrayList<String> queryDirectory(Activity activity, Uri childrenUri, String prefix, boolean resolverOnly) throws Exception {
+	private static ArrayList<String> queryDirectory(Activity activity, Uri childrenUri, String prefix, boolean resolverOnly, StringBuilder trace) throws Exception {
 		final String[] projection = {
 			DocumentsContract.Document.COLUMN_DISPLAY_NAME,
 			DocumentsContract.Document.COLUMN_SIZE,
@@ -334,12 +328,20 @@ public class ContentUri {
 		try (Cursor cursor = resolverOnly
 			? activity.getContentResolver().query(childrenUri, projection, null, null, null)
 			: query(activity, childrenUri, projection)) {
-			if (cursor == null)
+			if (cursor == null) {
+				trace.append("null");
 				return null;
+			}
+			int raw = 0;
 			while (cursor.moveToNext()) {
+				++raw;
 				final String row = cursorToString(cursor, prefix);
 				if (row != null)
 					listing.add(row);
+			}
+			trace.append(raw).append('/').append(listing.size());
+			if (raw > 0 && listing.isEmpty()) {
+				trace.append(" cols=").append(Arrays.toString(cursor.getColumnNames()));
 			}
 		}
 		return listing;
@@ -347,18 +349,26 @@ public class ContentUri {
 
 	// Retry with only document IDs, then query each child separately.
 	// Close the child cursor before querying its documents.
-	private static ArrayList<String> queryDirectoryById(Activity activity, Uri tree, Uri childrenUri, String prefix) throws Exception {
+	private static ArrayList<String> queryDirectoryById(Activity activity, Uri tree, Uri childrenUri, String prefix, StringBuilder trace) throws Exception {
 		final ArrayList<String> ids = new ArrayList<>();
 		try (Cursor cursor = activity.getContentResolver().query(childrenUri,
 			new String[]{DocumentsContract.Document.COLUMN_DOCUMENT_ID}, null, null, null)) {
-			if (cursor == null)
+			if (cursor == null) {
+				trace.append("null");
 				return null;
+			}
+			final int idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
+			if (idCol < 0) {
+				trace.append("no-id");
+				return null;
+			}
 			while (cursor.moveToNext()) {
-				final String id = cursor.getString(0);
+				final String id = cursor.getString(idCol);
 				if (id != null)
 					ids.add(id);
 			}
 		}
+		trace.append(ids.size()).append('/');
 		final ArrayList<String> listing = new ArrayList<>();
 		for (String id : ids) {
 			final Uri child = DocumentsContract.buildDocumentUriUsingTree(tree, id);
@@ -374,6 +384,7 @@ public class ContentUri {
 			if (fields.length == 4 && (prefix == null || fields[2].regionMatches(true, 0, prefix, 0, prefix.length())))
 				listing.add(row);
 		}
+		trace.append(listing.size());
 		return listing;
 	}
 
@@ -381,7 +392,7 @@ public class ContentUri {
 	// using ordinary filesystem access if Android already permits it, then
 	// verify each child through the originally selected SAF tree. No new
 	// permissions, writes or changes to the selected Memory Stick are made.
-	private static ArrayList<String> listAccessibleExternalDirectory(Activity activity, Uri tree, String documentId, String prefix) throws Exception {
+	private static ArrayList<String> listAccessibleExternalDirectory(Activity activity, Uri tree, String documentId, String prefix, StringBuilder trace) throws Exception {
 		if (!EXTERNAL_STORAGE_AUTHORITY.equals(tree.getAuthority()) || !isTreeUri(tree))
 			return null;
 		final String treeId = DocumentsContract.getTreeDocumentId(tree);
@@ -411,8 +422,11 @@ public class ContentUri {
 		if (!directory.equals(base) && !directory.getPath().startsWith(base.getPath() + File.separator))
 			return null;
 		final String[] names = directory.list();
-		if (names == null)
+		if (names == null) {
+			trace.append("unavailable");
 			return null;
+		}
+		trace.append(names.length).append('/');
 		final ArrayList<String> listing = new ArrayList<>();
 		for (String name : names) {
 			if (prefix != null && !name.regionMatches(true, 0, prefix, 0, prefix.length()))
@@ -423,49 +437,66 @@ public class ContentUri {
 			if (row != null)
 				listing.add(row);
 		}
+		trace.append(listing.size());
 		return listing;
+	}
+
+	private static String[] directoryResult(ArrayList<String> rows, StringBuilder trace, boolean success) {
+		// Diagnostic row is consumed by the native wrapper, never exposed as a file.
+		if (!success)
+			rows.add("X");
+		rows.add("!" + trace.toString());
+		return rows.toArray(new String[0]);
 	}
 
 	@Keep
 	@SuppressWarnings("unused")
 	public static String[] listContentUriDir(Activity activity, String uriString, String prefix) {
+		final StringBuilder trace = new StringBuilder();
 		try {
 			final Uri uri = Uri.parse(uriString);
-			final String documentId = DocumentsContract.isDocumentUri(activity, uri)
-				? DocumentsContract.getDocumentId(uri) : DocumentsContract.getTreeDocumentId(uri);
+			// Pick the document segment explicitly: isDocumentUri() also
+			// depends on provider recognition and may misidentify tree URIs.
+			final List<String> segments = uri.getPathSegments();
+			final boolean hasDocument = (segments.size() >= 4 && "tree".equals(segments.get(0)) &&
+				"document".equals(segments.get(2))) ||
+				(segments.size() >= 2 && "document".equals(segments.get(0)));
+			final String documentId = hasDocument ? DocumentsContract.getDocumentId(uri) : DocumentsContract.getTreeDocumentId(uri);
+			trace.append(hasDocument ? "doc" : "tree");
 			final Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(uri, documentId);
 			final String normalized = prefix == null || prefix.isEmpty() ? null : prefix.toLowerCase(Locale.ROOT);
 			boolean queried = false;
 			for (int attempt = 0; attempt < 4; ++attempt) {
+				trace.append(" A").append(attempt).append('=');
+				final int before = trace.length();
 				try {
 					final ArrayList<String> listing;
 					if (attempt < 2)
-						listing = queryDirectory(activity, childrenUri, normalized, attempt == 1);
+						listing = queryDirectory(activity, childrenUri, normalized, attempt == 1, trace);
 					else if (attempt == 2)
-						listing = queryDirectoryById(activity, uri, childrenUri, normalized);
+						listing = queryDirectoryById(activity, uri, childrenUri, normalized, trace);
 					else
-						listing = listAccessibleExternalDirectory(activity, uri, documentId, normalized);
-					if (listing == null)
+						listing = listAccessibleExternalDirectory(activity, uri, documentId, normalized, trace);
+					if (listing == null) {
+						if (trace.length() == before)
+							trace.append("unavailable");
 						continue;
-					// Native listing is an additional recovery path, not proof
-					// that SAF successfully enumerated an empty folder.
+					}
 					if (attempt < 3)
 						queried = true;
-					if (!listing.isEmpty()) {
-						if (attempt != 0)
-							Log.w(TAG, "Directory listing recovered using fallback " + attempt + " (" + listing.size() + " entries)");
-						return listing.toArray(new String[0]);
-					}
+					if (!listing.isEmpty())
+						return directoryResult(listing, trace, true);
 				} catch (Exception e) {
+					trace.append(e.getClass().getSimpleName());
 					Log.w(TAG, "Directory listing attempt " + attempt + " failed", e);
 				}
 			}
-			if (!queried)
-				Log.w(TAG, "All directory listing attempts failed: " + uriString);
-			return queried ? new String[0] : new String[]{"X"};
+			Log.w(TAG, "Empty directory listing: " + trace);
+			return directoryResult(new ArrayList<String>(), trace, queried);
 		} catch (Exception e) {
+			trace.append(" error=").append(e.getClass().getSimpleName());
 			Log.e(TAG, "listContentUriDir exception: " + e);
-			return new String[]{"X"};
+			return directoryResult(new ArrayList<String>(), trace, false);
 		}
 	}
 

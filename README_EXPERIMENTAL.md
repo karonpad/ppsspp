@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.6.4.1**（ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.6.5**（ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 

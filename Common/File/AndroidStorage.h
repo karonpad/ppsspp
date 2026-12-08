@@ -60,7 +60,10 @@ int64_t Android_GetFreeSpaceByContentUri(const std::string &uri);
 bool Android_IsExternalStoragePreservedLegacy();
 const char *Android_ErrorToString(StorageError error);
 
-// TODO: prefix doesn't do anything yet.
+// Diagnostic from the latest directory listing for this URI (counts only).
+std::string Android_GetListingDiagnostic(const std::string &uri);
+
+// Optional prefix filter.
 std::vector<File::FileInfo> Android_ListContentUri(const std::string &uri, const std::string &prefix, bool *exists);
 
 // Don't need to add this below, it's only used from app-android.cpp. Call once, from JNI_OnLoad.
@@ -86,6 +89,8 @@ inline int64_t Android_ComputeRecursiveDirectorySize(const std::string &fileUri)
 inline int64_t Android_GetFreeSpaceByContentUri(const std::string &uri) { return -1; }
 inline bool Android_IsExternalStoragePreservedLegacy() { return false; }
 inline const char *Android_ErrorToString(StorageError error) { return ""; }
+
+inline std::string Android_GetListingDiagnostic(const std::string &uri) { return {}; }
 
 inline std::vector<File::FileInfo> Android_ListContentUri(const std::string &uri, const std::string &prefix, bool *exists) {
 	*exists = false;

@@ -43,6 +43,7 @@
 #include "UI/ShareFiles.h"
 
 #include "Common/File/FileUtil.h"
+#include "Common/File/AndroidStorage.h"
 #include "Common/TimeUtil.h"
 #include "Common/StringUtils.h"
 #include "Core/Loaders.h"
@@ -687,6 +688,11 @@ void SavedataBrowser::Refresh() {
 		group->Add(new TextView(listed ? sa->T("ExperimentalSaveListEmpty", "No saves detected. If files exist, refresh and verify the current Memory Stick.") :
 			sa->T("ExperimentalSaveListFailed", "Could not read the save directory. Existing saves may still be present.")));
 		group->Add(new TextView(path_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		if (path_.Type() == PathType::CONTENT_URI) {
+			const std::string diagnostic = Android_GetListingDiagnostic(path_.ToString());
+			group->Add(new TextView(sa->T("ExperimentalSaveListDiagnostic", "Storage scan diagnostic (raw/accepted rows)")));
+			group->Add(new TextView(diagnostic + StringFromFormat(" | C++ list=%d", (int)fileInfo.size()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		}
 		gameList_ = nullptr;
 		noMatchView_ = nullptr;
 		searchingView_ = nullptr;
