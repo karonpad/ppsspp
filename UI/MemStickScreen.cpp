@@ -49,6 +49,8 @@
 
 #include "Core/Config.h"
 #include "Core/Util/MemStick.h"
+#include "Core/Util/PathUtil.h"
+#include "UI/FirmwareScreen.h"
 
 #include "UI/MemStickScreen.h"
 #include "UI/MainScreen.h"
@@ -306,7 +308,15 @@ void MemStickScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	ChoiceGroupList *groups = parent->Add(new ChoiceGroupList());
 
 	ChoiceGroup *confirmGroup = groups->Add(new ChoiceGroup());
-	confirmGroup->Add(new UI::Choice(confirmButtonText, confirmButtonImage))->OnClick.Handle<MemStickScreen>(this, &MemStickScreen::OnConfirmClick);
+	if (!initialSetup_) {
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		confirmGroup->Add(new UI::Choice(sy->T("ExperimentalMemstickSlots", "Memory Stick users")))->OnClick.Add([this](UI::EventParams &) {
+			screenManager()->push(new FirmwareScreen(Path()));
+		});
+	}
+	auto *confirm = confirmGroup->Add(new UI::Choice(confirmButtonText, confirmButtonImage));
+	confirm->SetEnabled(initialSetup_ || GetExperimentalMemstickSlot() == 1);
+	confirm->OnClick.Handle<MemStickScreen>(this, &MemStickScreen::OnConfirmClick);
 
 	// The top bar has the back button.
 	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_TV) {

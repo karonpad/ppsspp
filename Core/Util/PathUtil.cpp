@@ -104,20 +104,160 @@ Path GetPSPFolderOf(const Path &memStickDirectory) {
 
 // Changed only on the main thread with emulation stopped.
 static int experimentalNandSlot = 1;
+static int experimentalMemstickSlot = 1;
+static Path experimentalMemstickBase;
+
+int ParseExperimentalSlot(std::string_view value) {
+	if (value.empty() || value.size() > 3)
+		return 0;
+	int slot = 0;
+	for (char ch : value) {
+		if (ch < '0' || ch > '9')
+			return 0;
+		slot = slot * 10 + ch - '0';
+	}
+	return slot >= 1 && slot <= 999 ? slot : 0;
+}
+
+Path GetExperimentalMemstickBase() {
+	return experimentalMemstickBase.empty() ? g_Config.memStickDirectory : experimentalMemstickBase;
+}
+
+int GetExperimentalMemstickSlot() {
+	return experimentalMemstickSlot;
+}
+
+void SetExperimentalMemstickBase(const Path &base) {
+	experimentalMemstickBase = base;
+	experimentalMemstickSlot = 1;
+}
+
+static Path ExperimentalBasePSP() {
+	return GetPSPFolderOf(GetExperimentalMemstickBase());
+}
+
+Path GetExperimentalMemstickSlotPath(int slot) {
+	if (slot <= 1 || slot > EXPERIMENTAL_MEMSTICK_SLOT_COUNT)
+		return GetExperimentalMemstickBase();
+	return ExperimentalBasePSP() / "MEMSTICK-SLOTS" / StringFromFormat("slot-%03d", slot);
+}
+
+static Path MemstickSlotMarker() {
+	return ExperimentalBasePSP() / "SYSTEM" / "experimental-memstick-slot.txt";
+}
+
+static bool WriteVerifiedSlotText(const Path &path, std::string_view value) {
+	std::string readBack;
+	return File::CreateFullPath(path.NavigateUp()) &&
+		File::WriteDataToFile(false, value.data(), value.size(), path) &&
+		File::ReadBinaryFileToString(path, &readBack) && readBack == value;
+}
+
+void LoadExperimentalMemstickSlot() {
+	SetExperimentalMemstickBase(g_Config.memStickDirectory);
+	if (experimentalMemstickBase.empty())
+		return;
+	std::string saved;
+	if (!File::ReadBinaryFileToString(MemstickSlotMarker(), &saved))
+		return;
+	const int slot = ParseExperimentalSlot(saved);
+	if (slot > 1) {
+		const Path target = GetExperimentalMemstickSlotPath(slot);
+		if (File::IsDirectory(target)) {
+			experimentalMemstickSlot = slot;
+			g_Config.memStickDirectory = target;
+		} else {
+			WARN_LOG(Log::System, "Selected memstick slot missing; using slot 1");
+		}
+	}
+}
+
+bool ScheduleExperimentalMemstickSlot(int slot, std::string *error) {
+	if (slot < 1 || slot > EXPERIMENTAL_MEMSTICK_SLOT_COUNT || GetExperimentalMemstickBase().empty()) {
+		*error = "Invalid memory stick slot";
+		return false;
+	}
+	const Path target = GetExperimentalMemstickSlotPath(slot);
+	if (!File::CreateFullPath(target) || !File::IsDirectory(target) || !File::IsDirectoryWritable(target)) {
+		*error = "Couldn't create memory stick slot: " + target.ToString();
+		return false;
+	}
+	if (!WriteVerifiedSlotText(MemstickSlotMarker(), std::to_string(slot))) {
+		*error = "Couldn't save memory stick slot selection";
+		return false;
+	}
+	// Do not change the running config or its save destination. NativeShutdown
+	// saves the old user's settings; the next NativeInit selects the new user.
+	return true;
+}
+
+static Path SlotNamePath(ExperimentalSlotKind kind, int slot) {
+	const char *folder = kind == ExperimentalSlotKind::Nand ? "EXPERIMENTAL-NAND-NAMES" : "EXPERIMENTAL-MEMSTICK-NAMES";
+	return ExperimentalBasePSP() / "SYSTEM" / folder / StringFromFormat("slot-%03d.txt", slot);
+}
+
+std::string GetExperimentalSlotName(ExperimentalSlotKind kind, int slot) {
+	std::string name;
+	if (slot >= 1 && slot <= 999 && !GetExperimentalMemstickBase().empty())
+		File::ReadBinaryFileToString(SlotNamePath(kind, slot), &name);
+	if (name.empty() || name.size() > 180)
+		return StringFromFormat("Slot %03d", slot);
+	return name;
+}
+
+bool SetExperimentalSlotName(ExperimentalSlotKind kind, int slot, std::string_view name, std::string *error) {
+	if (slot < 1 || slot > 999 || GetExperimentalMemstickBase().empty() || name.size() > 180) {
+		*error = "Invalid slot name (maximum 180 UTF-8 bytes)";
+		return false;
+	}
+	for (unsigned char ch : name) {
+		if (ch < 32 || ch == 127) {
+			*error = "Slot name contains control characters";
+			return false;
+		}
+	}
+	const Path path = SlotNamePath(kind, slot);
+	if (name.empty()) {
+		if (!File::Exists(path) || File::Delete(path))
+			return true;
+	} else if (WriteVerifiedSlotText(path, name)) {
+		return true;
+	}
+	*error = "Couldn't save slot name";
+	return false;
+}
+
+std::vector<int> ListExperimentalSlots(ExperimentalSlotKind kind) {
+	std::vector<int> slots{1};
+	const Path root = ExperimentalBasePSP() / (kind == ExperimentalSlotKind::Nand ? "NAND-SLOTS" : "MEMSTICK-SLOTS");
+	std::vector<File::FileInfo> dirs;
+	if (File::GetFilesInDir(root, &dirs)) {
+		for (const auto &dir : dirs) {
+			if (!dir.isDirectory || dir.name.compare(0, 5, "slot-") != 0)
+				continue;
+			const int slot = ParseExperimentalSlot(std::string_view(dir.name).substr(5));
+			if (slot > 1)
+				slots.push_back(slot);
+		}
+	}
+	std::sort(slots.begin(), slots.end());
+	slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+	return slots;
+}
 
 int GetExperimentalNandSlot() {
 	return experimentalNandSlot;
 }
 
 Path GetExperimentalNandSlotPath(int slot) {
-	const Path psp = GetPSPFolderOf(g_Config.memStickDirectory);
+	const Path psp = ExperimentalBasePSP();
 	if (slot <= 1 || slot > EXPERIMENTAL_NAND_SLOT_COUNT)
 		return psp / "NAND";
 	return psp / "NAND-SLOTS" / StringFromFormat("slot-%02d", slot);
 }
 
 static Path ExperimentalNandSlotFile() {
-	return GetPSPFolderOf(g_Config.memStickDirectory) / "SYSTEM" / "experimental-nand-slot.txt";
+	return ExperimentalBasePSP() / "SYSTEM" / "experimental-nand-slot.txt";
 }
 
 void LoadExperimentalNandSlot() {
@@ -127,11 +267,10 @@ void LoadExperimentalNandSlot() {
 	std::string saved;
 	if (!File::ReadBinaryFileToString(ExperimentalNandSlotFile(), &saved))
 		return;
-	for (int i = 1; i <= EXPERIMENTAL_NAND_SLOT_COUNT; ++i) {
-		if (saved == std::to_string(i)) {
-			experimentalNandSlot = i;
-			return;
-		}
+	const int slot = ParseExperimentalSlot(saved);
+	if (slot) {
+		experimentalNandSlot = slot;
+		return;
 	}
 	WARN_LOG(Log::System, "Invalid experimental NAND slot marker; using slot 1");
 }

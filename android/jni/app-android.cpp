@@ -80,6 +80,7 @@ struct JNIEnv {};
 #include "Common/Thread/ThreadUtil.h"
 #include "Common/File/Path.h"
 #include "Common/File/FileUtil.h"
+#include "Core/Util/PathUtil.h"
 #include "Common/File/DirListing.h"
 #include "Common/File/VFS/VFS.h"
 #include "Common/File/VFS/DirectoryReader.h"
@@ -640,6 +641,10 @@ extern "C" jstring Java_org_ppsspp_ppsspp_NativeApp_queryConfig
 // SD card that isn't mounted), or NativeInit couldn't reach the memory stick in memstick_dir.txt and fell
 // back to the default one, where an old ppsspp.ini may be lying around.
 static bool HaveUsersConfig() {
+	// Other user profiles can reference different persisted URI grants. Do not
+	// prune grants from only the currently loaded profile.
+	if (!GetExperimentalMemstickBase().empty() && File::Exists(GetPSPFolderOf(GetExperimentalMemstickBase()) / "MEMSTICK-SLOTS"))
+		return false;
 	if (!g_Config.LoadedFromFile() || g_Config.memStickDirectory.empty()) {
 		return false;
 	}

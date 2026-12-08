@@ -118,10 +118,12 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	contentSettings->Add(new CheckBox(&g_Config.bAutoUpgradeFirmware, sy->T("Install or upgrade firmware from game discs"),
 		sy->T("AutoUpgradeFirmwareDesc", "Most game discs carry a firmware updater. Install it when there's no firmware yet, or when the disc's is newer.")));
 
-	ChoiceGroup *slotInfo = list->Add(new ChoiceGroup("Experimental NAND slots"));
-	slotInfo->Add(new TextView(StringFromFormat("Slot %02d / %02d", GetExperimentalNandSlot(), EXPERIMENTAL_NAND_SLOT_COUNT), ALIGN_LEFT, false))->SetBig(true);
+	ChoiceGroup *slotInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
+	slotInfo->Add(new TextView(StringFromFormat("%03d / 999 - %s", GetExperimentalNandSlot(), GetExperimentalSlotName(ExperimentalSlotKind::Nand, GetExperimentalNandSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
 	slotInfo->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(nandRoot_)));
-	slotInfo->Add(new HintView("Each slot has independent firmware files. Game saves and PSP system preferences are still shared."));
+	ChoiceGroup *msInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalMemstickSlots", "Memory Stick users")));
+	msInfo->Add(new TextView(StringFromFormat("%03d / 999 - %s", GetExperimentalMemstickSlot(), GetExperimentalSlotName(ExperimentalSlotKind::Memstick, GetExperimentalMemstickSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+	msInfo->Add(new HintView(sy->T("ExperimentalSlotsHint", "NAND and Memory Stick slots are independent. Switching Memory Stick users restarts the app.")));
 
 	if (!scanned_) {
 		auto mm = GetI18NCategory(I18NCat::MAINMENU);
@@ -184,16 +186,28 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 			sy->T("XMBUnsupportedVersion", "Only firmware 6.61 can boot the XMB so far")));
 	}
 
-	ChoiceGroup *slotActions = groups->Add(new ChoiceGroup("NAND slot"));
+	ChoiceGroup *slotActions = groups->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
 	const int slot = GetExperimentalNandSlot();
-	const bool canSwitch = !gameRunning && !scanning && scanned_ &&
+	const bool canSwitch = !restartPending_ && !gameRunning && !scanning && scanned_ &&
 		g_Config.nandRootDirectory == GetExperimentalNandSlotPath(slot);
-	Choice *previous = slotActions->Add(new Choice("Previous slot"));
+	Choice *previous = slotActions->Add(new Choice(sy->T("ExperimentalPreviousSlot", "Previous slot")));
 	previous->SetEnabled(canSwitch && slot > 1);
 	previous->OnClick.Add([this, slot](UI::EventParams &) { SwitchNandSlot(slot - 1); });
-	Choice *next = slotActions->Add(new Choice("Next slot"));
+	Choice *next = slotActions->Add(new Choice(sy->T("ExperimentalNextSlot", "Next slot")));
 	next->SetEnabled(canSwitch && slot < EXPERIMENTAL_NAND_SLOT_COUNT);
 	next->OnClick.Add([this, slot](UI::EventParams &) { SwitchNandSlot(slot + 1); });
+	auto addSlotAction = [&](ChoiceGroup *group, std::string_view label, std::function<void()> callback) {
+		Choice *choice = group->Add(new Choice(label));
+		choice->SetEnabled(canSwitch);
+		choice->OnClick.Add([callback](UI::EventParams &) { callback(); });
+	};
+	addSlotAction(slotActions, sy->T("ExperimentalSlotList", "Select saved slot"), [this]() { ChooseSlot(false); });
+	addSlotAction(slotActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(false); });
+	addSlotAction(slotActions, sy->T("ExperimentalRenameSlot", "Rename current slot"), [this]() { RenameSlot(false); });
+	ChoiceGroup *msActions = groups->Add(new ChoiceGroup(sy->T("ExperimentalMemstickSlots", "Memory Stick users")));
+	addSlotAction(msActions, sy->T("ExperimentalSlotList", "Select saved slot"), [this]() { ChooseSlot(true); });
+	addSlotAction(msActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(true); });
+	addSlotAction(msActions, sy->T("ExperimentalRenameSlot", "Rename current slot"), [this]() { RenameSlot(true); });
 
 	ChoiceGroup *launchGroup = groups->Add(new ChoiceGroup());
 	Choice *launch = launchGroup->Add(new Choice(sy->T("Launch XMB"), ImageID("I_PLAY")));
@@ -203,14 +217,14 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	launch->OnClick.Add([this](UI::EventParams &) {
 		LaunchVSH();
 	});
-	launch->SetEnabled(!gameRunning && !scanning && scanned_ && info_.hasVsh && FirmwareVersionSupportsVSH(info_.version));
+	launch->SetEnabled(!restartPending_ && !gameRunning && !scanning && scanned_ && info_.hasVsh && FirmwareVersionSupportsVSH(info_.version));
 
 	if (System_GetPropertyBool(SYSPROP_HAS_FILE_BROWSER)) {
 		Choice *install = actions->Add(new Choice(iz->T("Install PSP firmware update"), ImageID("I_FOLDER_UPLOAD")));
 		install->OnClick.Add([this](UI::EventParams &) {
 			BrowseForUpdater();
 		});
-		install->SetEnabled(!gameRunning && !scanning);
+		install->SetEnabled(!restartPending_ && !gameRunning && !scanning);
 	}
 
 	if (info_.anythingInstalled) {
@@ -218,7 +232,7 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 		erase->OnClick.Add([this](UI::EventParams &) {
 			AskToErase();
 		});
-		erase->SetEnabled(!gameRunning && !scanning);
+		erase->SetEnabled(!restartPending_ && !gameRunning && !scanning);
 	}
 
 	if (System_GetPropertyBool(SYSPROP_HAS_OPEN_DIRECTORY)) {
@@ -254,7 +268,7 @@ void FirmwareScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 }
 
 void FirmwareScreen::SwitchNandSlot(int slot) {
-	if (PSP_IsInited() || scan_ || !scanned_ || slot == GetExperimentalNandSlot())
+	if (restartPending_ || PSP_IsInited() || scan_ || !scanned_ || slot == GetExperimentalNandSlot())
 		return;
 	std::string error;
 	if (!SelectExperimentalNandSlot(slot, &error)) {
@@ -273,6 +287,90 @@ void FirmwareScreen::SwitchNandSlot(int slot) {
 	scanned_ = false;
 	g_BackgroundAudio.SFX().ReloadSamples();
 	StartScan(false);
+}
+
+void FirmwareScreen::ChooseSlot(bool memstick) {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	const auto kind = memstick ? ExperimentalSlotKind::Memstick : ExperimentalSlotKind::Nand;
+	const auto slots = ListExperimentalSlots(kind);
+	const int current = memstick ? GetExperimentalMemstickSlot() : GetExperimentalNandSlot();
+	std::vector<std::string> labels;
+	int selected = -1;
+	for (int slot : slots) {
+		if (slot == current)
+			selected = (int)labels.size();
+		labels.push_back(StringFromFormat("%03d - %s", slot, GetExperimentalSlotName(kind, slot).c_str()));
+	}
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalSlotList", "Select saved slot"), labels, selected, [this, memstick, slots](int index) {
+		if (index < 0 || index >= (int)slots.size())
+			return;
+		if (memstick)
+			SwitchMemstickSlot(slots[index]);
+		else
+			SwitchNandSlot(slots[index]);
+	}));
+}
+
+void FirmwareScreen::EnterSlot(bool memstick) {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"),
+		std::to_string(memstick ? GetExperimentalMemstickSlot() : GetExperimentalNandSlot()), false,
+		[this, memstick](std::string_view value, int) {
+		const int slot = ParseExperimentalSlot(value);
+		if (!slot) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid slot (001-999)", 4.0f);
+			return;
+		}
+		if (memstick)
+			SwitchMemstickSlot(slot);
+		else
+			SwitchNandSlot(slot);
+	});
+}
+
+void FirmwareScreen::RenameSlot(bool memstick) {
+	if (restartPending_ || PSP_IsInited() || scan_)
+		return;
+	const auto kind = memstick ? ExperimentalSlotKind::Memstick : ExperimentalSlotKind::Nand;
+	const int slot = memstick ? GetExperimentalMemstickSlot() : GetExperimentalNandSlot();
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalRenameSlot", "Rename current slot"),
+		GetExperimentalSlotName(kind, slot), false, [this, kind, slot](std::string_view name, int) {
+		if (restartPending_ || PSP_IsInited() || scan_)
+			return;
+		std::string error;
+		if (!SetExperimentalSlotName(kind, slot, name, &error))
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Slot rename failed", error);
+		RecreateViews();
+	});
+}
+
+void FirmwareScreen::SwitchMemstickSlot(int slot) {
+	if (restartPending_ || PSP_IsInited() || scan_ || slot == GetExperimentalMemstickSlot())
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	auto di = GetI18NCategory(I18NCat::DIALOG);
+	screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalMemstickSlots", "Memory Stick users"),
+		sy->T("ExperimentalRestartUser", "Switch Memory Stick user? The app will restart. Existing data will not be moved."),
+		di->T("OK"), di->T("Cancel"), [this, slot](bool yes) {
+		if (!yes || restartPending_ || PSP_IsInited() || scan_)
+			return;
+		std::string error;
+		if (!g_Config.Save("Experimental Memory Stick user switch")) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Couldn't save current user settings", 5.0f);
+			return;
+		}
+		if (!ScheduleExperimentalMemstickSlot(slot, &error)) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Memory Stick switch failed", error);
+			return;
+		}
+		restartPending_ = true;
+		System_RestartApp("");
+	}));
 }
 
 void FirmwareScreen::LaunchVSH() {

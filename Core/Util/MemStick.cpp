@@ -229,6 +229,9 @@ static bool CanWriteTo(const Path &folder) {
 }
 
 bool CanSwitchMemstickFolderTo(const Path &newMemstickFolder) {
+	// Return to the original user before changing the entire storage bank.
+	if (GetExperimentalMemstickSlot() != 1)
+		return false;
 	// Doesn't already exist, create. A picked folder (content URI) exists already.
 	if (newMemstickFolder.Type() == PathType::NATIVE && !File::Exists(newMemstickFolder)) {
 		File::CreateFullPath(newMemstickFolder);
@@ -289,6 +292,7 @@ bool SwitchMemstickFolderTo(Path newMemstickFolder) {
 
 	// Save so the settings, at least, are transferred.
 	g_Config.memStickDirectory = newMemstickFolder;
+	SetExperimentalMemstickBase(newMemstickFolder);
 	LoadExperimentalNandSlot();
 	if (nandInMemstick) {
 		g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);

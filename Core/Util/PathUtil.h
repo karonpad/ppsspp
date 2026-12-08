@@ -2,6 +2,7 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "Common/File/Path.h"
 
@@ -54,7 +55,19 @@ Path GetPSPFolderOf(const Path &memStickDirectory);
 Path GetSysDirectory(PSPDirectories directoryType);
 
 // Experimental VSH: slot 1 preserves the original PSP/NAND layout.
-constexpr int EXPERIMENTAL_NAND_SLOT_COUNT = 16;
+constexpr int EXPERIMENTAL_NAND_SLOT_COUNT = 999;
+constexpr int EXPERIMENTAL_MEMSTICK_SLOT_COUNT = 999;
+enum class ExperimentalSlotKind { Nand, Memstick };
+int ParseExperimentalSlot(std::string_view value);
+Path GetExperimentalMemstickBase();
+int GetExperimentalMemstickSlot();
+Path GetExperimentalMemstickSlotPath(int slot);
+void SetExperimentalMemstickBase(const Path &base);
+void LoadExperimentalMemstickSlot();
+bool ScheduleExperimentalMemstickSlot(int slot, std::string *error);
+std::string GetExperimentalSlotName(ExperimentalSlotKind kind, int slot);
+bool SetExperimentalSlotName(ExperimentalSlotKind kind, int slot, std::string_view name, std::string *error);
+std::vector<int> ListExperimentalSlots(ExperimentalSlotKind kind);
 int GetExperimentalNandSlot();
 Path GetExperimentalNandSlotPath(int slot);
 void LoadExperimentalNandSlot();

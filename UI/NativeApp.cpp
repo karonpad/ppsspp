@@ -824,7 +824,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		CreateSysDirectories();
 	}
 
-	// Restore the chosen NAND slot before resolving XMB shortcuts or mounting flash.
+	// Select the user before reading ppsspp.ini; NAND is always rooted at the shared bank.
+	LoadExperimentalMemstickSlot();
 	LoadExperimentalNandSlot();
 	g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
 
@@ -840,6 +841,8 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	// Note that if we don't have storage permission here, loading the config will
 	// fail and it will be set to the default. Later, we load again when we get permission.
 	g_Config.Load(cmdLineOptions.configFilename.c_str(), cmdLineOptions.controlsConfigFilename.c_str());
+	if (GetExperimentalMemstickSlot() != 1 || GetExperimentalNandSlot() != 1)
+		g_Config.bAutoUpgradeFirmware = false;
 	System_Notify(SystemNotification::CONFIG_LOADED);
 
 	// Apply parsed command line options to config.

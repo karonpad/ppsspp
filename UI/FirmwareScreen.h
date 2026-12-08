@@ -53,6 +53,11 @@ private:
 	void BrowseForUpdater();
 	void AskToErase();
 	void SwitchNandSlot(int slot);
+	void ChooseSlot(bool memstick);
+	void EnterSlot(bool memstick);
+	void RenameSlot(bool memstick);
+	void SwitchMemstickSlot(int slot);
+	bool restartPending_ = false;
 	// Scans (and first erases, if asked) on a worker thread, since the NAND can be on slow storage.
 	void StartScan(bool eraseFirst);
 

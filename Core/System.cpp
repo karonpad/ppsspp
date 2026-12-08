@@ -895,12 +895,10 @@ bool PSP_InitStart(const CoreParameter &coreParam) {
 		// Old recent entries can refer to another archived NAND slot. Always boot
 		// the active slot's vshmain together with that slot's flash0/flash1.
 		if (filename.GetFilename() == "vshmain.prx") {
-			for (int slot = 1; slot <= EXPERIMENTAL_NAND_SLOT_COUNT; ++slot) {
-				if (filename == GetExperimentalNandSlotPath(slot) / "flash0/vsh/module/vshmain.prx") {
-					filename = g_Config.nandRootDirectory / "flash0/vsh/module/vshmain.prx";
-					g_CoreParameter.fileToStart = filename;
-					break;
-				}
+			const Path bank = GetPSPFolderOf(GetExperimentalMemstickBase()) / "NAND-SLOTS";
+			if (filename == GetExperimentalNandSlotPath(1) / "flash0/vsh/module/vshmain.prx" || filename.StartsWith(bank)) {
+				filename = g_Config.nandRootDirectory / "flash0/vsh/module/vshmain.prx";
+				g_CoreParameter.fileToStart = filename;
 			}
 		}
 
