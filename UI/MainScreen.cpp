@@ -132,10 +132,14 @@ static void LaunchWithGameEntry(ScreenManager *screenManager, const Path &path, 
 		return;
 	}
 	auto di = GetI18NCategory(I18NCat::DIALOG);
+#if PPSSPP_PLATFORM(ANDROID)
+	std::string prompt(ga->T("ExperimentalGameComboAutoRestart", "This game uses another combo. Restart to switch environments and automatically launch the game."));
+#else
 	std::string prompt(ga->T("ExperimentalGameComboRestart", "This game uses another combo. Restart to switch environments, then select the game again."));
+#endif
 	prompt += "\n\n" + DescribeExperimentalGameEntry(*entry);
 	screenManager->push(new UI::MessagePopupScreen(ga->T("ExperimentalGameCombo", "Game combo"), prompt, di->T("Restart"), di->T("Cancel"),
-		[gameId, entryId, combo](bool yes) {
+		[gameId, entryId, combo, path](bool yes) {
 		if (!yes || PSP_IsInited())
 			return;
 		ExperimentalGameProfiles current;
@@ -159,7 +163,12 @@ static void LaunchWithGameEntry(ScreenManager *screenManager, const Path &path, 
 			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo switch failed", error);
 			return;
 		}
+#if PPSSPP_PLATFORM(ANDROID)
+		QueueExperimentalGameBoot(path, gameId, entryId, latest);
+		System_RestartApp("--experimental-combo-restart");
+#else
 		System_RestartApp("");
+#endif
 	}));
 }
 
