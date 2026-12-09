@@ -124,7 +124,8 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 
 	if (ExperimentalUsersAvailable()) {
 		ChoiceGroup *user = list->Add(new ChoiceGroup(sy->T("ExperimentalPSPUsers", "PSP environment users")));
-		user->Add(new TextView(StringFromFormat("%03d - %s", GetExperimentalUser(), GetExperimentalUserName(GetExperimentalUser()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
+		const int userLimit = GetExperimentalUserLimit();
+		user->Add(new TextView(StringFromFormat("%03d / %03d - %s%s", GetExperimentalUser(), userLimit, GetExperimentalUserName(GetExperimentalUser()).c_str(), GetExperimentalUser() > userLimit ? " *" : ""), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
 		user->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(GetExperimentalUserPath(GetExperimentalUser()))));
 		user->Add(new HintView(sy->T("ExperimentalPSPUserHint", "Each PSP user has independent NAND, Memory Stick, combo profiles, settings and saves. Switching restarts the app.")));
 	}
@@ -273,6 +274,32 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(combos, sy->T("ExperimentalDeleteCombo", "Delete combo"), [this]() { RemoveCombo(); });
 
 	ChoiceGroup *limitGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalSlotLimits", "Slot limits")));
+	if (ExperimentalUsersAvailable()) {
+		const std::string title(sy->T("ExperimentalPSPUserLimit", "PSP user creation limit"));
+		Choice *userLimit = limitGroup->Add(new Choice(title + StringFromFormat(": %d", GetExperimentalUserLimit())));
+		userLimit->SetEnabled(!restartPending_ && !gameRunning && System_GetPropertyBool(SYSPROP_HAS_TEXT_INPUT_DIALOG));
+		userLimit->OnClick.Add([this, title](UI::EventParams &) {
+			if (restartPending_ || PSP_IsInited())
+				return;
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			System_InputBoxGetString(GetRequesterToken(), title + " " + std::string(sy->T("ExperimentalLimitRange", "(1-999)")),
+				std::to_string(GetExperimentalUserLimit()), false, [this](std::string_view value, int) {
+					if (restartPending_ || PSP_IsInited())
+						return;
+					auto sy = GetI18NCategory(I18NCat::SYSTEM);
+					const int limit = ParseExperimentalSlot(value);
+					if (!limit) {
+						g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserInvalidLimit", "Enter a limit from 1 to 999"), 4.0f);
+						return;
+					}
+					std::string error;
+					if (!SaveExperimentalUserLimit(limit, &error))
+						g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserFailed", "PSP user operation failed"), error);
+					RecreateViews();
+				});
+		});
+		limitGroup->Add(new HintView(sy->T("ExperimentalPSPUserLimitHint", "The PSP user limit is shared. Existing users above it remain usable (*).")));
+	}
 	const char *limitKeys[] = {"ExperimentalNandLimit", "ExperimentalMemstickLimit", "ExperimentalComboLimit", "ExperimentalGameProfileLimit", "Savestate slot count"};
 	const char *limitNames[] = {"NAND creation limit", "Memory Stick creation limit", "Combo creation limit", "Game profiles per game", "Savestate slot count"};
 	const int values[] = {limits.nand, limits.memstick, limits.combo, limits.gameProfiles, g_Config.iSaveStateSlotCount};
@@ -437,7 +464,7 @@ void FirmwareScreen::ChoosePSPUser() {
 	for (int id : users) {
 		if (id == GetExperimentalUser())
 			selected = (int)labels.size();
-		labels.push_back(StringFromFormat("%03d - %s", id, GetExperimentalUserName(id).c_str()));
+		labels.push_back(StringFromFormat("%03d - %s%s", id, GetExperimentalUserName(id).c_str(), id > GetExperimentalUserLimit() ? " *" : ""));
 	}
 	screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalPSPUserChoose", "Switch PSP user (restart)"), labels, selected, [this, users](int index) {
 		if (index >= 0 && index < (int)users.size())
@@ -456,8 +483,8 @@ void FirmwareScreen::CreatePSPUser() {
 		else if (id > freeId)
 			break;
 	}
-	if (freeId > EXPERIMENTAL_USER_COUNT) {
-		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalPSPUserFull", "All PSP user numbers are occupied"), 4.0f);
+	if (freeId > GetExperimentalUserLimit()) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalPSPUserLimitFull", "No free PSP user number within the limit. Increase the limit first."), 4.0f);
 		return;
 	}
 	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalPSPUserNumber", "New PSP user number (002-999)"),
@@ -468,6 +495,10 @@ void FirmwareScreen::CreatePSPUser() {
 			const int id = ParseExperimentalSlot(value);
 			if (id < 2) {
 				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserNumber", "New PSP user number (002-999)"), 4.0f);
+				return;
+			}
+			if (id > GetExperimentalUserLimit()) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserOverLimit", "New PSP user exceeds the configured limit"), 4.0f);
 				return;
 			}
 			System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalPSPUserName", "PSP user name"),
