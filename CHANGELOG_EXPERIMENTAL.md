@@ -2,6 +2,18 @@
 
 独自開発ブランチ `experimental-vsh` の変更履歴です。本家のバージョン番号・更新履歴とは別に管理します。以下のバージョンは独自機能の開発上の区分であり、GitタグやAPKの正式リリースを示すものではありません。
 
+## v0.8.2 — Managed ISO Libraries and Legacy Firmware Sounds
+
+### Added
+- Androidの全ユーザー共通ISO-SHARED、ユーザー専用ISO-USER、メモステ専用ISOの自動作成・再作成。
+- 各ライブラリの個別タブ、サブフォルダ、検索、起動、メモステごとの表示設定。ISO/CSO/CHD。既存データを移動しない。
+- 旧FW向けVAG音源名候補（ゼロ埋めおよびVSH1113接頭辞）、操作音単位のフォールバックと診断ログ。
+- 独自バージョンコード130000082。
+
+### Status
+- v0.8.1のAndroid実機で上限2の表示と新規ユーザー作成拒否を確認した報告あり。コンビ自動起動は未確認。
+- v0.8.2のビルド、ISOライブラリ、旧FW音源は未検証。
+
 ## v0.8.1 — PSP User Limits and Automatic Combo Boot
 
 ### Added
