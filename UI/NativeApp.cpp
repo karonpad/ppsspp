@@ -824,7 +824,14 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		CreateSysDirectories();
 	}
 
-	// Select the user before reading ppsspp.ini; NAND is always rooted at the shared bank.
+	// Resolve the top-level Android PSP user before selecting its own NAND and Memory Stick.
+#if PPSSPP_PLATFORM(ANDROID)
+	if (!cmdLineOptions.memStick.has_value())
+		LoadExperimentalUser(g_Config.memStickDirectory);
+	else
+		SetExperimentalUserRoot(Path());
+#endif
+	// Select the Memory Stick before reading ppsspp.ini; NAND belongs to this user's bank.
 	LoadExperimentalMemstickSlot();
 	LoadExperimentalNandSlot();
 	g_Config.nandRootDirectory = GetSysDirectory(DIRECTORY_NAND);
@@ -841,7 +848,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	// Note that if we don't have storage permission here, loading the config will
 	// fail and it will be set to the default. Later, we load again when we get permission.
 	g_Config.Load(cmdLineOptions.configFilename.c_str(), cmdLineOptions.controlsConfigFilename.c_str());
-	if (GetExperimentalMemstickSlot() != 1 || GetExperimentalNandSlot() != 1 || GetExperimentalActiveCombo() != 0)
+	if (GetExperimentalUser() != 1 || GetExperimentalMemstickSlot() != 1 || GetExperimentalNandSlot() != 1 || GetExperimentalActiveCombo() != 0)
 		g_Config.bAutoUpgradeFirmware = false;
 	System_Notify(SystemNotification::CONFIG_LOADED);
 
