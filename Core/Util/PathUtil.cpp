@@ -189,6 +189,66 @@ Path GetExperimentalUserPath(int id) {
 	return UserBank() / StringFromFormat("PSP-%03d", id);
 }
 
+// Independent of both the selected top-level user and per-user slot limits.
+// Two records keep the last good value if writing the other fails.
+static Path UserLimitPath(int index) {
+	return UserBank() / StringFromFormat("limit-%d.txt", index);
+}
+static std::string EncodeUserLimit(int generation, int limit) {
+	return StringFromFormat("UL1:%09d:%03d\n", generation, limit);
+}
+static int LatestUserLimit(int *generation, int *limit) {
+	*generation = 0;
+	*limit = EXPERIMENTAL_USER_COUNT;
+	int latest = -1;
+	for (int i = 0; i < 2; ++i) {
+		std::string data;
+		if (!File::ReadBinaryFileToString(UserLimitPath(i), &data) || data.size() != 18 || data.compare(0, 4, "UL1:") != 0)
+			continue;
+		int gen = 0;
+		bool valid = true;
+		for (size_t j = 4; j < 13; ++j) {
+			if (data[j] < '0' || data[j] > '9') {
+				valid = false;
+				break;
+			}
+			gen = gen * 10 + data[j] - '0';
+		}
+		const int count = ParseExperimentalSlot(std::string_view(data).substr(14, 3));
+		if (!valid || gen <= *generation || !count || EncodeUserLimit(gen, count) != data)
+			continue;
+		*generation = gen;
+		*limit = count;
+		latest = i;
+	}
+	return latest;
+}
+int GetExperimentalUserLimit() {
+	if (!ExperimentalUsersAvailable())
+		return EXPERIMENTAL_USER_COUNT;
+	int generation, limit;
+	LatestUserLimit(&generation, &limit);
+	return limit;
+}
+bool SaveExperimentalUserLimit(int limit, std::string *error) {
+	if (!ExperimentalUsersAvailable() || limit < 1 || limit > EXPERIMENTAL_USER_COUNT) {
+		*error = "Invalid PSP user limit (1-999)";
+		return false;
+	}
+	int generation, oldLimit;
+	const int latest = LatestUserLimit(&generation, &oldLimit);
+	if (generation >= 999999999 ||
+		(latest < 0 && (File::Exists(UserLimitPath(0)) || File::Exists(UserLimitPath(1))))) {
+		*error = "Existing PSP user limit could not be safely updated";
+		return false;
+	}
+	if (!WriteVerifiedSlotText(UserLimitPath(latest == 0 ? 1 : 0), EncodeUserLimit(generation + 1, limit))) {
+		*error = "Couldn't save PSP user limit";
+		return false;
+	}
+	return true;
+}
+
 static Path UserNamePath(int id) {
 	return UserBank() / StringFromFormat("user-%03d.name.txt", id);
 }
@@ -258,6 +318,10 @@ bool RenameExperimentalUser(int id, std::string_view name, std::string *error) {
 bool CreateExperimentalUser(int id, std::string_view name, std::string *error) {
 	if (!ExperimentalUsersAvailable() || id < 2 || id > EXPERIMENTAL_USER_COUNT || !ValidUserName(name)) {
 		*error = "Invalid new user or name (002-999, 1-180 UTF-8 bytes)";
+		return false;
+	}
+	if (id > GetExperimentalUserLimit()) {
+		*error = "New PSP user exceeds the configured limit";
 		return false;
 	}
 	const Path root = GetExperimentalUserPath(id);
@@ -1033,6 +1097,63 @@ bool SaveExperimentalGameProfiles(std::string_view gameId, const ExperimentalGam
 		return false;
 	}
 	return true;
+}
+
+// NativeInit runs after the previous Android activity's native shutdown.
+// Keep the handoff in memory only: a process kill or crash must not cause a later surprise launch.
+struct ExperimentalGameBoot {
+	Path path;
+	Path base;
+	std::string gameId;
+	int user = 0;
+	int entry = 0;
+	ExperimentalCombo combo;
+};
+static ExperimentalGameBoot experimentalGameBoot;
+
+void QueueExperimentalGameBoot(const Path &path, std::string_view gameId, int entryId, const ExperimentalCombo &combo) {
+	experimentalGameBoot.path = path;
+	experimentalGameBoot.base = GetExperimentalMemstickBase();
+	experimentalGameBoot.gameId = std::string(gameId);
+	experimentalGameBoot.user = GetExperimentalUser();
+	experimentalGameBoot.entry = entryId;
+	experimentalGameBoot.combo = combo;
+}
+
+Path TakeExperimentalGameBoot(std::string *error) {
+	const ExperimentalGameBoot pending = experimentalGameBoot;
+	experimentalGameBoot = {};
+	if (pending.path.empty())
+		return Path();
+	const auto &combo = pending.combo;
+	ExperimentalCombo currentCombo;
+	if (pending.user != GetExperimentalUser() || pending.base != GetExperimentalMemstickBase() ||
+		GetExperimentalActiveCombo() != combo.id || !ReadExperimentalCombo(combo.id, &currentCombo) ||
+		currentCombo.nand != combo.nand || currentCombo.memstick != combo.memstick ||
+		GetExperimentalNandSlot() != combo.nand || GetExperimentalMemstickSlot() != combo.memstick ||
+		g_Config.nandRootDirectory != GetExperimentalNandSlotPath(combo.nand) ||
+		g_Config.memStickDirectory != GetExperimentalMemstickSlotPath(combo.memstick) ||
+		!File::IsDirectory(g_Config.memStickDirectory) ||
+		(combo.nand != 1 && !File::IsDirectory(g_Config.nandRootDirectory))) {
+		*error = "Selected PSP environment did not match after restart";
+		return Path();
+	}
+	ExperimentalGameProfiles profiles;
+	if (!ReadExperimentalGameProfiles(pending.gameId, &profiles)) {
+		*error = "Could not read game profiles after restart";
+		return Path();
+	}
+	const auto *entry = FindExperimentalGameEntry(profiles, pending.entry);
+	if (!entry || entry->combo != combo.id) {
+		*error = "Selected game profile changed";
+		return Path();
+	}
+	if (profiles.lastId != pending.entry) {
+		profiles.lastId = pending.entry;
+		if (!SaveExperimentalGameProfiles(pending.gameId, profiles, error))
+			return Path();
+	}
+	return pending.path;
 }
 
 Path GetSysDirectory(PSPDirectories directoryType) {
