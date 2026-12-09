@@ -230,7 +230,7 @@ static bool CanWriteTo(const Path &folder) {
 
 bool CanSwitchMemstickFolderTo(const Path &newMemstickFolder) {
 	// Return to the original user before changing the entire storage bank.
-	if (GetExperimentalMemstickSlot() != 1)
+	if (GetExperimentalUser() != 1 || GetExperimentalMemstickSlot() != 1)
 		return false;
 	// Doesn't already exist, create. A picked folder (content URI) exists already.
 	if (newMemstickFolder.Type() == PathType::NATIVE && !File::Exists(newMemstickFolder)) {
@@ -292,6 +292,9 @@ bool SwitchMemstickFolderTo(Path newMemstickFolder) {
 
 	// Save so the settings, at least, are transferred.
 	g_Config.memStickDirectory = newMemstickFolder;
+#if PPSSPP_PLATFORM(ANDROID)
+	SetExperimentalUserRoot(newMemstickFolder);
+#endif
 	SetExperimentalMemstickBase(newMemstickFolder);
 	LoadExperimentalNandSlot();
 	if (nandInMemstick) {
