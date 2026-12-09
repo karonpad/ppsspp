@@ -521,8 +521,11 @@ void GamePauseScreen::PickSavestateSlot() {
 	for (int slot : slots) {
 		if (slot == SaveState::GetCurrentSlot())
 			selected = (int)labels.size();
-		// Text-only list: no thumbnail or name-file I/O for hundreds of entries.
-		labels.push_back(StringFromFormat("%03d  %s", slot + 1, SaveState::GetSlotDateAsString(saveStatePrefix_, slot).c_str()));
+		// Name files are only read for occupied slots with a cached name entry.
+		const std::string name = SaveState::GetSlotCustomName(saveStatePrefix_, slot);
+		const std::string date = SaveState::GetSlotDateAsString(saveStatePrefix_, slot);
+		labels.push_back(name.empty() ? StringFromFormat("%03d  %s", slot + 1, date.c_str()) :
+			StringFromFormat("%03d  %s  |  %s", slot + 1, name.c_str(), date.c_str()));
 	}
 	screenManager()->push(new UI::ListPopupScreen(pa->T("ExperimentalStateSaved", "Saved slots"), labels, selected, [this, slots](int index) {
 		if (index >= 0 && index < (int)slots.size())
@@ -565,6 +568,86 @@ void GamePauseScreen::CreateSavestateControls(UI::LinearLayout *leftColumnItems,
 		else
 			g_OSD.Show(OSDType::MESSAGE_INFO, "All savestate slots are occupied", 3.0f);
 	});
+	// A slot label is independent of its .ppst filename. Only set the label after a successful save.
+	leftColumnItems->Add(new Choice(pa->T("ExperimentalStateNamedSave", "Save current slot with name")))->OnClick.Add([this, pa](UI::EventParams &) {
+		const int slot = SaveState::GetCurrentSlot();
+		if (SaveState::IsSlotSavePending(saveStatePrefix_, slot) || NetworkWarnUserIfOnlineAndCantSavestate())
+			return;
+		const std::string prefix = saveStatePrefix_;
+		System_InputBoxGetString(GetRequesterToken(), pa->T("ExperimentalStateName", "State name (empty clears name)"),
+			SaveState::GetSlotCustomName(prefix, slot), false, [this, prefix, slot](std::string_view value, int) {
+				if (slot >= g_Config.iSaveStateSlotCount || SaveState::IsSlotSavePending(prefix, slot))
+					return;
+				if (value.size() > 256 || value.find_first_of("\r\n") != std::string_view::npos) {
+					g_OSD.Show(OSDType::MESSAGE_ERROR, GetI18NCategory(I18NCat::PAUSE)->T("ExperimentalStateNameInvalid", "State name is too long or contains a line break"), 4.0f);
+					return;
+				}
+				const std::string name(value);
+				SaveState::SaveSlot(prefix, slot, [prefix, slot, name](SaveState::Status status, std::string_view message, std::string_view metadata) {
+					if (status == SaveState::Status::SUCCESS)
+						SaveState::SetSlotCustomName(prefix, slot, name);
+					ShowMessageAfterSaveStateAction(status, message, metadata);
+				});
+				TriggerFinish(DR_CANCEL);
+			});
+	});
+	leftColumnItems->Add(new Choice(pa->T("ExperimentalStateRename", "Rename or clear current slot name")))->OnClick.Add([this, pa](UI::EventParams &) {
+		const int slot = SaveState::GetCurrentSlot();
+		if (!SaveState::HasSaveInSlot(saveStatePrefix_, slot) || SaveState::IsSlotSavePending(saveStatePrefix_, slot)) {
+			g_OSD.Show(OSDType::MESSAGE_INFO, pa->T("ExperimentalStateNoCurrent", "No completed save in current slot"), 3.0f);
+			return;
+		}
+		System_InputBoxGetString(GetRequesterToken(), pa->T("ExperimentalStateName", "State name (empty clears name)"),
+			SaveState::GetSlotCustomName(saveStatePrefix_, slot), false, [this, slot](std::string_view value, int) {
+				if (value.size() > 256 || value.find_first_of("\r\n") != std::string_view::npos) {
+					g_OSD.Show(OSDType::MESSAGE_ERROR, GetI18NCategory(I18NCat::PAUSE)->T("ExperimentalStateNameInvalid", "State name is too long or contains a line break"), 4.0f);
+					return;
+				}
+				if (SaveState::HasSaveInSlot(saveStatePrefix_, slot) && !SaveState::IsSlotSavePending(saveStatePrefix_, slot)) {
+					SaveState::SetSlotCustomName(saveStatePrefix_, slot, value);
+					RecreateViews();
+				}
+			});
+	});
+#if PPSSPP_PLATFORM(ANDROID)
+	// Android's document picker returns a content URI. SaveState uses File::IOFile, which supports it.
+	if (System_GetPropertyBool(SYSPROP_HAS_FILE_BROWSER)) {
+		leftColumnItems->Add(new Choice(pa->T("ExperimentalStateSaveFile", "Save state to file...")))->OnClick.Add([this, pa](UI::EventParams &) {
+			if (NetworkWarnUserIfOnlineAndCantSavestate() || Achievements::WarnUserIfHardcoreModeActive(true))
+				return;
+			System_BrowseForFileSave(GetRequesterToken(), pa->T("ExperimentalStateSaveFile", "Save state to file..."),
+				SaveState::GenerateSaveSlotPath(saveStatePrefix_, SaveState::GetCurrentSlot(), "ppst").GetFilename(),
+				BrowseFileType::SAVE_STATE, [this](std::string_view value, int) {
+					if (!value.empty() && SaveState::Save(Path(value), -1, &ShowMessageAfterSaveStateAction))
+						TriggerFinish(DR_CANCEL);
+				});
+		});
+		if (!Achievements::HardcoreModeActive()) {
+			leftColumnItems->Add(new Choice(pa->T("ExperimentalStateLoadFile", "Load state from file...")))->OnClick.Add([this, pa](UI::EventParams &) {
+				if (NetworkWarnUserIfOnlineAndCantSavestate())
+					return;
+				System_BrowseForFile(GetRequesterToken(), pa->T("ExperimentalStateLoadFile", "Load state from file..."),
+					BrowseFileType::SAVE_STATE, [this](std::string_view value, int) {
+						if (value.empty())
+							return;
+						const Path path(value);
+						auto load = [this, path]() {
+							CloseAfterStateLoad([path](SaveState::Callback callback) { SaveState::Load(path, -1, callback); });
+						};
+						if (g_Config.bConfirmLoadState) {
+							auto pa = GetI18NCategory(I18NCat::PAUSE);
+							auto di = GetI18NCategory(I18NCat::DIALOG);
+							screenManager()->push(new UI::MessagePopupScreen(pa->T("ExperimentalStateLoadFile", "Load state from file..."),
+								pa->T("ExperimentalStateLoadFileConfirm", "Load the selected state and replace the current game progress?"),
+								di->T("OK"), di->T("Cancel"), [load](bool yes) { if (yes) load(); }));
+						} else {
+							load();
+						}
+					});
+			});
+		}
+	}
+#endif
 	leftColumnItems->Add(new Choice(pa->T("ExperimentalStateRefresh", "Refresh saved states")))->OnClick.Add([this](UI::EventParams &) {
 		SaveState::Rescan(saveStatePrefix_);
 		RecreateViews();
