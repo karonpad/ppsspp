@@ -2079,7 +2079,11 @@ public class PpssppActivity extends AppCompatActivity implements SensorEventList
 			return true;
 		} else if (command.equals("graphics_restart")) {
 			Log.i(TAG, "graphics_restart: Calling recreate() on activity");
-			if (params != null && !params.isEmpty()) {
+			if ("--experimental-combo-restart".equals(params)) {
+				// Native code owns the one-shot path and verifies the newly loaded combo.
+				// Suppress the original activity's launch intent; do not parse a filename as arguments.
+				overrideShortcutParam = "";
+			} else if (params != null && !params.isEmpty()) {
 				overrideShortcutParam = params;
 			}
 			shuttingDown = true;
