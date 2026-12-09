@@ -1,4 +1,5 @@
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <mutex>
@@ -940,22 +941,31 @@ void SoundEffectMixer::LoadSamplesOnThread() {
 	if ((UISoundStyle)g_Config.iUISoundStyle != UISoundStyle::FIRMWARE) {
 		return;
 	}
-	auto useSound = [&](UI::UISound sound, const std::vector<FirmwareSounds::Sound> &sounds, std::string_view name) {
-		const FirmwareSounds::Sound *found = FirmwareSounds::Find(sounds, name);
-		if (!found || found->samples.size() < (size_t)found->channels * 2) {
-			return false;
-		}
-		UpdateSample(sound, new Sample(found->samples, found->channels, found->rateInHz));
-		return true;
-	};
-
+	// Early development firmware uses zero-padded IDs or VSH1113-prefixed VAG names.
+	// Try modern names first, then the known candidate aliases. Each missing sound
+	// independently keeps the PPSSPP sample already loaded above.
 	const std::vector<FirmwareSounds::Sound> xmbSounds = FirmwareSounds::LoadXMBSounds();
-	if (!useSound(UI::UISound::SELECT, xmbSounds, "SE2_Cursor")) {
-		return;  // No firmware: our sounds.
+	auto useSound = [&](UI::UISound sound, std::initializer_list<std::string_view> names) {
+		for (std::string_view name : names) {
+			const FirmwareSounds::Sound *found = FirmwareSounds::Find(xmbSounds, name);
+			if (!found || found->channels <= 0 || found->samples.size() < (size_t)found->channels * 2)
+				continue;
+			UpdateSample(sound, new Sample(found->samples, found->channels, found->rateInHz));
+			INFO_LOG(Log::Audio, "Experimental firmware UI sound %d: %s", (int)sound, found->name.c_str());
+			return true;
+		}
+		return false;
+	};
+	const bool cursor = useSound(UI::UISound::SELECT, {"SE2_Cursor", "SE02_Cursor", "VSH1113_SE02_Cur"});
+	const bool confirm = useSound(UI::UISound::CONFIRM, {"SE3_Normal_OK", "SE03_Normal_OK", "VSH1113_SE03_Nor"});
+	const bool back = useSound(UI::UISound::BACK, {"SE4_Cansel", "SE4_Cancel", "SE04_Back", "SE04_Cansel", "SE04_Cancel", "VSH1113_SE04_Can"});
+	useSound(UI::UISound::TOGGLE_ON, {"SE8_Option", "SE08_Option", "VSH1113_SE08_Opt"});
+	useSound(UI::UISound::TOGGLE_OFF, {"SE8_Option", "SE08_Option", "VSH1113_SE08_Opt"});
+	firmwareExtras_ = cursor || confirm || back;
+	if (!cursor || !confirm || !back) {
+		INFO_LOG(Log::Audio, "Experimental firmware sound fallback: cursor=%d confirm=%d back=%d", (int)cursor, (int)confirm, (int)back);
+		// Log actual names for unsupported firmware diagnosis, without guessing a sound by position.
+		for (const auto &sound : xmbSounds)
+			INFO_LOG(Log::Audio, "Firmware VAG name: %s", sound.name.c_str());
 	}
-	useSound(UI::UISound::CONFIRM, xmbSounds, "SE3_Normal_OK");
-	useSound(UI::UISound::BACK, xmbSounds, "SE4_Cansel");
-	useSound(UI::UISound::TOGGLE_ON, xmbSounds, "SE8_Option");
-	useSound(UI::UISound::TOGGLE_OFF, xmbSounds, "SE8_Option");
-	firmwareExtras_ = true;
 }
