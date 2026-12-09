@@ -76,6 +76,8 @@ void SetExperimentalUserRoot(const Path &root);
 void LoadExperimentalUser(const Path &root);
 bool ExperimentalUsersAvailable();
 int GetExperimentalUser();
+int GetExperimentalUserLimit();
+bool SaveExperimentalUserLimit(int limit, std::string *error);
 Path GetExperimentalUserPath(int id);
 std::vector<int> ListExperimentalUsers();
 std::string GetExperimentalUserName(int id);
@@ -109,6 +111,9 @@ bool SaveExperimentalCombo(const ExperimentalCombo &combo, std::string *error);
 bool DeleteExperimentalCombo(int id, std::string *error);
 int GetExperimentalActiveCombo();
 bool ScheduleExperimentalCombo(int id, std::string *error);
+// One-shot Android in-process restart handoff, deliberately not persisted.
+void QueueExperimentalGameBoot(const Path &path, std::string_view gameId, int entryId, const ExperimentalCombo &combo);
+Path TakeExperimentalGameBoot(std::string *error);
 // Shared, per-disc-ID binding. Zero means use the current environment.
 bool IsExperimentalGameComboID(std::string_view gameId);
 bool ReadExperimentalGameCombo(std::string_view gameId, int *comboId);
