@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.7.3**（ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.7.4**（ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -29,6 +29,14 @@ An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, in
 
 上限設定はテキスト入力対応の環境で利用可能。v0.7.3のビルド・実機検証は未確認です。
 
+## 名前付きステートとファイル指定 / Named and external save states
+
+ポーズメニューで現在のスロットに名前を付けて保存、保存済みスロットの名前の変更・解除が可能です。保存済み一覧にも名前と日時を表示します。名前は既存のスロット付属ファイルで管理します。
+
+Androidではファイル名と保存先を指定して通常の `.ppst` を保存し、ファイル指定で読み込めます。スロット数とは独立した保存方法で、Androidのドキュメントピッカーと保存先の権限に従います。外部ファイルにはスロットのサムネイル・名前・undoは付属しません。XMB・通信・Hardcoreなどの既存制限は維持します。読み込みは対応ゲーム起動中に行います。保存失敗時に空または不完全な外部ファイルが残ることがあります。
+
+コンビ登録・改名では番号と名前を別々に入力し、新規枠の上限超過を事前に案内します。
+
 ## 容量報告 / Capacity reporting
 
 「PSPファームウェア（XMB）」の管理画面で容量をGiB単位で指定できます。メモステごとの設定として保存する設計です。
@@ -43,7 +51,7 @@ An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, in
 
 メインメニューの「Experimental VSHについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。v0.7.3は130000073（v0.7.2の130000072より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。v0.7.4は130000074（v0.7.3の130000073より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 
