@@ -57,6 +57,19 @@ val gitVersionCode =
 		patch * 10_000 +
 		commitsSinceTag
 
+// Independent fork version. Bump the second line for each public revision.
+val experimentalVersionLines = file("../EXPERIMENTAL_VERSION.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() }
+require(experimentalVersionLines.size == 2)
+val experimentalRevision = experimentalVersionLines[0]
+require(experimentalRevision.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")))
+val experimentalVersionCode = experimentalVersionLines[1].toInt()
+require(experimentalVersionCode in 130_000_000..2_100_000_000)
+val experimentalSha = providers.git("rev-parse", "HEAD").takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
+val experimentalBranch = branchName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "unknown" }
+val experimentalBaseTag = gitTag.replace(Regex("[^A-Za-z0-9._-]"), "_")
+val experimentalCiRun = providers.environmentVariable("GITHUB_RUN_ID").orNull?.takeIf { it.matches(Regex("[0-9]+")) } ?: "local"
+val experimentalVersionName = "v$experimentalRevision-experimental-vsh-${experimentalSha.take(12)}" + if (isDirty) "-dirty" else ""
+
 dependencies {
 	// appcompat 1.8.0 and later need minSdk 23.
 	implementation("androidx.appcompat:appcompat:1.7.1")
@@ -140,17 +153,26 @@ android {
 	}
 	buildTypes {
 		getByName("debug") {
+			externalNativeBuild {
+				cmake { arguments.add("-DEXPERIMENTAL_BUILD_TYPE=Debug") }
+			}
 			isDefault = true
 			isMinifyEnabled = false
 			isJniDebuggable = true
 			signingConfig = signingConfigs.getByName("debug")
 		}
 		create("optimized") {
+			externalNativeBuild {
+				cmake { arguments.add("-DEXPERIMENTAL_BUILD_TYPE=Optimized") }
+			}
 			isMinifyEnabled = false
 			isJniDebuggable = true
 			signingConfig = signingConfigs.getByName("debug")
 		}
 		getByName("release") {
+			externalNativeBuild {
+				cmake { arguments.add("-DEXPERIMENTAL_BUILD_TYPE=Release") }
+			}
 			isMinifyEnabled = false
 			if (project.hasProperty("RELEASE_STORE_FILE")) {
 				println("RELEASE_STORE_FILE is set. Using as signing config.")
@@ -196,11 +218,22 @@ android {
 			isDefault = true
 			// Independent Android app, keeping the JNI/Java namespace unchanged.
 			applicationId = "org.ppsspp.experimentalvsh"
+			versionName = experimentalVersionName
+			versionCode = experimentalVersionCode
+			println("INFO: Experimental Normal version: $experimentalVersionName $experimentalVersionCode")
 			manifestPlaceholders["achievementsActionPrefix"] = "org.ppsspp.experimentalvsh"
 			dimension = "variant"
 			externalNativeBuild {
 				cmake {
 					arguments.addAll(listOf(
+						"-DEXPERIMENTAL_ANDROID_NORMAL=ON",
+						"-DEXPERIMENTAL_SOURCE_SHA=$experimentalSha",
+						"-DEXPERIMENTAL_SOURCE_BRANCH=$experimentalBranch",
+						"-DEXPERIMENTAL_ANDROID_VERSION_NAME=$experimentalVersionName",
+						"-DEXPERIMENTAL_ANDROID_VERSION_CODE=$experimentalVersionCode",
+						"-DEXPERIMENTAL_BASE_TAG=$experimentalBaseTag",
+						"-DEXPERIMENTAL_CI_RUN=$experimentalCiRun",
+						"-DEXPERIMENTAL_SOURCE_DIRTY=$isDirty",
 						"-DANDROID=true",
 						"-DANDROID_PLATFORM=android-21",
 						"-DANDROID_TOOLCHAIN=clang",

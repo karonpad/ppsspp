@@ -39,6 +39,7 @@
 #include "UI/BackgroundAudio.h"
 #include "UI/EmuScreen.h"
 #include "UI/MainScreen.h"
+#include "UI/MiscScreens.h"
 #include "UI/GamePacker.h"
 #include "UI/GameScreen.h"
 #include "UI/GameInfoCache.h"
@@ -515,7 +516,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 			parent->Add(new Choice(ImageID("I_FOLDER_OPEN"), new LinearLayoutParams()))->OnClick.Handle(this, &MainScreen::OnLoadFile);
 		}
 		parent->Add(new Choice(ImageID("I_GEAR"), new LinearLayoutParams()))->OnClick.Handle(this, &MainScreen::OnGameSettings);
-		parent->Add(new Choice(ImageID("I_INFO"), new LinearLayoutParams()))->OnClick.Handle(this, &MainScreen::OnCredits);
+		parent->Add(new Choice(ImageID("I_INFO"), new LinearLayoutParams()))->OnClick.Add([this](UI::EventParams &) {
+			screenManager()->push(new ExperimentalAboutScreen());
+		});
 		if (showGold) {
 			Choice *gold = parent->Add(new Choice(ImageID("I_ICON_GOLD"), new LinearLayoutParams()));
 			gold->OnClick.Add([this](UI::EventParams &) {
@@ -538,6 +541,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 			mainButtons->Add(new Choice(mm->T("Load", "Load...")))->OnClick.Handle(this, &MainScreen::OnLoadFile);
 		}
 		mainButtons->Add(new Choice(mm->T("Game Settings", "Settings")))->OnClick.Handle(this, &MainScreen::OnGameSettings);
+		mainButtons->Add(new Choice(mm->T("ExperimentalAbout", "About Experimental VSH")))->OnClick.Add([this](UI::EventParams &) {
+			screenManager()->push(new ExperimentalAboutScreen());
+		});
 		mainButtons->Add(new Choice(mm->T("About PPSSPP")))->OnClick.Handle(this, &MainScreen::OnCredits);
 		mainButtons->Add(new Choice(mm->T("www.ppsspp.org")))->OnClick.Handle(this, &MainScreen::OnPPSSPPOrg);
 

@@ -560,6 +560,96 @@ private:
 	double dragYOffsetStart_ = 0.0;
 };
 
+#ifndef EXPERIMENTAL_REVISION
+#define EXPERIMENTAL_REVISION "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_CONFIGURED_UTC
+#define EXPERIMENTAL_CONFIGURED_UTC "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_BUILD_VARIANT
+#define EXPERIMENTAL_BUILD_VARIANT "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_SOURCE_SHA
+#define EXPERIMENTAL_SOURCE_SHA "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_SOURCE_BRANCH
+#define EXPERIMENTAL_SOURCE_BRANCH "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_ANDROID_VERSION_NAME
+#define EXPERIMENTAL_ANDROID_VERSION_NAME "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_ANDROID_VERSION_CODE
+#define EXPERIMENTAL_ANDROID_VERSION_CODE "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_BASE_TAG
+#define EXPERIMENTAL_BASE_TAG "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_CI_RUN
+#define EXPERIMENTAL_CI_RUN "unknown / not embedded"
+#endif
+#ifndef EXPERIMENTAL_SOURCE_DIRTY
+#define EXPERIMENTAL_SOURCE_DIRTY "unknown / not embedded"
+#endif
+
+std::string_view ExperimentalAboutScreen::GetTitle() const {
+	return GetI18NCategory(I18NCat::MAINMENU)->T("ExperimentalAbout", "About Experimental VSH");
+}
+
+void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
+	using namespace UI;
+	auto mm = GetI18NCategory(I18NCat::MAINMENU);
+	ChoiceGroupList *groups = parent->Add(new ChoiceGroupList());
+	ChoiceGroup *heading = groups->Add(new ChoiceGroup());
+	heading->Add(new TextView("PPSSPP Experimental VSH", ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
+	heading->Add(new TextView("v" EXPERIMENTAL_REVISION, ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
+	heading->Add(new TextView(mm->T("ExperimentalAboutUnofficial", "Unofficial experimental fork"), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+
+	ChoiceGroup *info = groups->Add(new ChoiceGroup());
+	std::string report = "PPSSPP Experimental VSH\n";
+	const auto add = [&](std::string_view label, std::string_view value) {
+		std::string line(label);
+		line += ": ";
+		line += value;
+		info->Add(new TextView(line, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		report += line + "\n";
+	};
+	add(mm->T("ExperimentalAboutRevision", "Experimental revision"), "v" EXPERIMENTAL_REVISION);
+	add(mm->T("ExperimentalAboutDeveloper", "Fork maintainer"), "karonpad");
+	add(mm->T("ExperimentalAboutBase", "Upstream base tag"), EXPERIMENTAL_BASE_TAG);
+	add(mm->T("ExperimentalAboutNative", "Native PPSSPP Git version"), PPSSPP_GIT_VERSION);
+	add(mm->T("ExperimentalAboutAndroidName", "Android versionName"), EXPERIMENTAL_ANDROID_VERSION_NAME);
+	add(mm->T("ExperimentalAboutAndroidCode", "Android versionCode"), EXPERIMENTAL_ANDROID_VERSION_CODE);
+	add(mm->T("ExperimentalAboutCommit", "Source commit"), EXPERIMENTAL_SOURCE_SHA);
+	add(mm->T("ExperimentalAboutBranch", "Source branch"), EXPERIMENTAL_SOURCE_BRANCH);
+	add(mm->T("ExperimentalAboutVariant", "Build variant"), EXPERIMENTAL_BUILD_VARIANT);
+	add(mm->T("ExperimentalAboutConfigured", "Build configuration time (UTC)"), EXPERIMENTAL_CONFIGURED_UTC);
+	add(mm->T("ExperimentalAboutRun", "GitHub Actions run"), EXPERIMENTAL_CI_RUN);
+	add(mm->T("ExperimentalAboutDirty", "Modified tracked files at configuration"), EXPERIMENTAL_SOURCE_DIRTY);
+	add(mm->T("ExperimentalAboutLicense", "License"), "GPL-2.0-or-later");
+
+	ChoiceGroup *links = groups->Add(new ChoiceGroup());
+	if (System_GetPropertyBool(SYSPROP_CAN_LAUNCH_URL)) {
+		links->Add(new Choice("GitHub - karonpad/ppsspp", ImageID("I_LINK_OUT")))->OnClick.Add([](UI::EventParams &) {
+			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp");
+		});
+		links->Add(new Choice(mm->T("ExperimentalAboutChangelog", "Experimental changelog"), ImageID("I_LINK_OUT")))->OnClick.Add([](UI::EventParams &) {
+			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp/blob/experimental-vsh/CHANGELOG_EXPERIMENTAL.md");
+		});
+		links->Add(new Choice(mm->T("ExperimentalAboutReadme", "Experimental README"), ImageID("I_LINK_OUT")))->OnClick.Add([](UI::EventParams &) {
+			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp/blob/experimental-vsh/README_EXPERIMENTAL.md");
+		});
+	}
+	if (System_GetPropertyBool(SYSPROP_SUPPORTS_SHARE_TEXT)) {
+		links->Add(new Choice(mm->T("ExperimentalAboutShare", "Share build information"), ImageID("I_SHARE")))->OnClick.Add([report](UI::EventParams &) {
+			System_ShareText(report);
+		});
+	}
+	links->Add(new Choice(mm->T("About PPSSPP")))->OnClick.Add([this](UI::EventParams &) {
+		screenManager()->push(new CreditsScreen());
+	});
+	heading->Add(new TextView("Based on PPSSPP by Henrik Rydgard and contributors.", ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+}
+
 std::string_view CreditsScreen::GetTitle() const {
 	auto mm = GetI18NCategory(I18NCat::MAINMENU);
 	return mm->T("About PPSSPP");

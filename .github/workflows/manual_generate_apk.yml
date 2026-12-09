@@ -65,14 +65,30 @@ jobs:
       #  run: bash ./gradlew test${{ github.event.inputs.buildVariant }}UnitTest --stacktrace
       
       - name: Package build
+        id: package
+        shell: bash
+        env:
+          BUILD_VARIANT: ${{ inputs.buildVariant }}
         run: |
           mkdir -p ppsspp
-          find android/build -type f -name "*.apk" -path "*/outputs/apk/*" -print -exec cp -t ppsspp/ {} +
-          test -n "$(find ppsspp -maxdepth 1 -name '*.apk' -print -quit)"
+          revision="$(head -n 1 EXPERIMENTAL_VERSION.txt)"
+          commit="$(git rev-parse --short=12 HEAD)"
+          if [[ "$BUILD_VARIANT" == Normal* ]]; then
+            label="PPSSPP-Experimental-VSH-v${revision}-${BUILD_VARIANT}-${commit}-run${GITHUB_RUN_ID}-attempt${GITHUB_RUN_ATTEMPT}"
+          else
+            label="PPSSPP-${BUILD_VARIANT}-${commit}-run${GITHUB_RUN_ID}-attempt${GITHUB_RUN_ATTEMPT}"
+          fi
+          echo "label=$label" >> "$GITHUB_OUTPUT"
+          count=0
+          while IFS= read -r -d '' apk; do
+            count=$((count + 1))
+            cp -- "$apk" "ppsspp/${label}-${count}-$(basename "$apk")"
+          done < <(find android/build -type f -name "*.apk" -path "*/outputs/apk/*" -print0)
+          test "$count" -gt 0
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
-          name: android-${{ github.event.inputs.buildVariant }} build
+          name: ${{ steps.package.outputs.label }}
           path: ppsspp/
           if-no-files-found: error
