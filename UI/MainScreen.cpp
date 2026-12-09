@@ -421,7 +421,7 @@ GameBrowser *MainScreen::CreateBrowserTab(const Path &path, std::string_view tit
 	scrollView->SetTag(title);  // Re-use title as tag, should be fine.
 
 	GameBrowser *gameBrowser = new GameBrowser(GetRequesterToken(), path, browseFlags, portrait, viewMode, screenManager(),
-		mm->T(howToTitle), howToUri,
+		howToTitle.empty() ? std::string_view{} : mm->T(howToTitle), howToUri,
 		new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT));
 
 	gameBrowser->SetSearchBar(search);
@@ -634,7 +634,27 @@ void MainScreen::CreateViews() {
 			remoteBrowser->SetHomePath(remotePath);
 		}
 
-		if (g_lastMainScreenTab >= 0 && g_lastMainScreenHadRecent == showRecent) {
+		if (ExperimentalUsersAvailable()) {
+			// Existing Games/Homebrew/Remote indices stay unchanged. Each managed root has its own tab.
+			EnsureExperimentalISOFolders();
+			const struct {
+				ExperimentalISOFolder kind;
+				const char *title;
+				bool enabled;
+			} libraries[] = {
+				{ExperimentalISOFolder::Shared, "Shared ISO", g_Config.bExperimentalISOShared},
+				{ExperimentalISOFolder::User, "User ISO", g_Config.bExperimentalISOUser},
+				{ExperimentalISOFolder::Memstick, "Memory Stick ISO", g_Config.bExperimentalISOMemstick},
+			};
+			for (const auto &library : libraries) {
+				const Path root = GetExperimentalISOPath(library.kind);
+				if (library.enabled && !root.empty() && File::IsDirectory(root))
+					CreateBrowserTab(root, library.title, "", "", BrowseFlags::NAVIGATE | BrowseFlags::MANAGED_ISO,
+						&g_Config.iGameBrowserView2, nullptr);
+			}
+		}
+
+		if (g_lastMainScreenTab >= 0 && g_lastMainScreenTab < (int)gameBrowsers_.size() && g_lastMainScreenHadRecent == showRecent) {
 			tabHolder_->SetCurrentTab(g_lastMainScreenTab, true);
 		} else {
 			// 0 is Recent, 1 is Games, 2 is Homebrew & Demos.
