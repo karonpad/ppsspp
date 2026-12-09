@@ -122,6 +122,12 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	contentSettings->Add(new CheckBox(&g_Config.bAutoUpgradeFirmware, sy->T("Install or upgrade firmware from game discs"),
 		sy->T("AutoUpgradeFirmwareDesc", "Most game discs carry a firmware updater. Install it when there's no firmware yet, or when the disc's is newer.")));
 
+	if (ExperimentalUsersAvailable()) {
+		ChoiceGroup *user = list->Add(new ChoiceGroup(sy->T("ExperimentalPSPUsers", "PSP environment users")));
+		user->Add(new TextView(StringFromFormat("%03d - %s", GetExperimentalUser(), GetExperimentalUserName(GetExperimentalUser()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
+		user->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(GetExperimentalUserPath(GetExperimentalUser()))));
+		user->Add(new HintView(sy->T("ExperimentalPSPUserHint", "Each PSP user has independent NAND, Memory Stick, combo profiles, settings and saves. Switching restarts the app.")));
+	}
 	const auto limits = GetExperimentalSlotLimits();
 	ChoiceGroup *slotInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
 	slotInfo->Add(new TextView(StringFromFormat("%03d / %03d - %s", GetExperimentalNandSlot(), limits.nand, GetExperimentalSlotName(ExperimentalSlotKind::Nand, GetExperimentalNandSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
@@ -222,6 +228,7 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 			sy->T("XMBUnsupportedVersion", "Only firmware 6.61 can boot the XMB so far")));
 	}
 
+	ChoiceGroup *userActions = ExperimentalUsersAvailable() ? groups->Add(new ChoiceGroup(sy->T("ExperimentalPSPUsers", "PSP environment users"))) : nullptr;
 	ChoiceGroup *slotActions = groups->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
 	const int slot = GetExperimentalNandSlot();
 	const auto limits = GetExperimentalSlotLimits();
@@ -238,6 +245,11 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 		choice->SetEnabled(canSwitch);
 		choice->OnClick.Add([callback](UI::EventParams &) { callback(); });
 	};
+	if (userActions) {
+		addSlotAction(userActions, sy->T("ExperimentalPSPUserChoose", "Switch PSP user (restart)"), [this]() { ChoosePSPUser(); });
+		addSlotAction(userActions, sy->T("ExperimentalPSPUserCreate", "Create PSP user"), [this]() { CreatePSPUser(); });
+		addSlotAction(userActions, sy->T("ExperimentalPSPUserRename", "Rename current PSP user"), [this]() { RenamePSPUser(); });
+	}
 	addSlotAction(slotActions, sy->T("ExperimentalSlotList", "Select saved slot"), [this]() { ChooseSlot(false); });
 	addSlotAction(slotActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(false); });
 	addSlotAction(slotActions, sy->T("ExperimentalRenameSlot", "Rename current slot"), [this]() { RenameSlot(false); });
@@ -413,6 +425,109 @@ void FirmwareScreen::dialogFinished(const Screen *dialog, DialogResult result) {
 	if (!restartPending_ && !scan_)
 		StartScan(false);
 	UITwoPaneBaseDialogScreen::dialogFinished(dialog, result);
+}
+
+void FirmwareScreen::ChoosePSPUser() {
+	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const auto users = ListExperimentalUsers();
+	std::vector<std::string> labels;
+	int selected = -1;
+	for (int id : users) {
+		if (id == GetExperimentalUser())
+			selected = (int)labels.size();
+		labels.push_back(StringFromFormat("%03d - %s", id, GetExperimentalUserName(id).c_str()));
+	}
+	screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalPSPUserChoose", "Switch PSP user (restart)"), labels, selected, [this, users](int index) {
+		if (index >= 0 && index < (int)users.size())
+			SwitchPSPUser(users[index]);
+	}));
+}
+
+void FirmwareScreen::CreatePSPUser() {
+	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	int freeId = 2;
+	for (int id : ListExperimentalUsers()) {
+		if (id == freeId)
+			++freeId;
+		else if (id > freeId)
+			break;
+	}
+	if (freeId > EXPERIMENTAL_USER_COUNT) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalPSPUserFull", "All PSP user numbers are occupied"), 4.0f);
+		return;
+	}
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalPSPUserNumber", "New PSP user number (002-999)"),
+		StringFromFormat("%03d", freeId), false, [this](std::string_view value, int) {
+			if (restartPending_ || PSP_IsInited() || scan_)
+				return;
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			const int id = ParseExperimentalSlot(value);
+			if (id < 2) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserNumber", "New PSP user number (002-999)"), 4.0f);
+				return;
+			}
+			System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalPSPUserName", "PSP user name"),
+				StringFromFormat("PSP-%03d", id), false, [this, id](std::string_view name, int) {
+					if (restartPending_ || PSP_IsInited() || scan_)
+						return;
+					auto sy = GetI18NCategory(I18NCat::SYSTEM);
+					std::string error;
+					if (!CreateExperimentalUser(id, name, &error)) {
+						g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserFailed", "PSP user operation failed"), error);
+						return;
+					}
+					g_OSD.Show(OSDType::MESSAGE_SUCCESS, sy->T("ExperimentalPSPUserCreated", "PSP user created. Select it to switch."), 4.0f);
+					RecreateViews();
+				});
+		});
+}
+
+void FirmwareScreen::RenamePSPUser() {
+	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const int id = GetExperimentalUser();
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalPSPUserName", "PSP user name"),
+		GetExperimentalUserName(id), false, [this, id](std::string_view name, int) {
+			if (restartPending_ || PSP_IsInited() || scan_ || id != GetExperimentalUser())
+				return;
+			std::string error;
+			if (!RenameExperimentalUser(id, name, &error)) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, GetI18NCategory(I18NCat::SYSTEM)->T("ExperimentalPSPUserFailed", "PSP user operation failed"), error);
+				return;
+			}
+			RecreateViews();
+		});
+}
+
+void FirmwareScreen::SwitchPSPUser(int id) {
+	if (restartPending_ || PSP_IsInited() || scan_ || id == GetExperimentalUser() || !ExperimentalUsersAvailable())
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	auto di = GetI18NCategory(I18NCat::DIALOG);
+	std::string message = GetExperimentalUserName(id) + "\n\n" +
+		std::string(sy->T("ExperimentalPSPUserConfirm", "Switch PSP user? The app will restart. Existing data will not be moved."));
+	screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalPSPUserChoose", "Switch PSP user (restart)"), message,
+		di->T("OK"), di->T("Cancel"), [this, id](bool yes) {
+			if (!yes || restartPending_ || PSP_IsInited() || scan_)
+				return;
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			if (!g_Config.Save("Experimental PSP user switch")) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserFailed", "PSP user operation failed"), "Couldn't save current user settings");
+				return;
+			}
+			std::string error;
+			if (!ScheduleExperimentalUser(id, &error)) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalPSPUserFailed", "PSP user operation failed"), error);
+				return;
+			}
+			restartPending_ = true;
+			System_RestartApp("");
+		}));
 }
 
 void FirmwareScreen::SwitchNandSlot(int slot) {
