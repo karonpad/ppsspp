@@ -315,7 +315,9 @@ void MemStickScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 		});
 	}
 	auto *confirm = confirmGroup->Add(new UI::Choice(confirmButtonText, confirmButtonImage));
-	confirm->SetEnabled(initialSetup_ || GetExperimentalMemstickSlot() == 1);
+	confirm->SetEnabled(initialSetup_ || (GetExperimentalUser() == 1 && GetExperimentalMemstickSlot() == 1));
+	if (!initialSetup_ && GetExperimentalUser() != 1)
+		confirmGroup->Add(new HintView(GetI18NCategory(I18NCat::SYSTEM)->T("ExperimentalPSPUserRootLocked", "Switch to PSP user 001 before changing the storage root.")));
 	confirm->OnClick.Handle<MemStickScreen>(this, &MemStickScreen::OnConfirmClick);
 
 	// The top bar has the back button.
@@ -338,6 +340,8 @@ void MemStickScreen::OnChoiceClick(UI::EventParams &params) {
 }
 
 void MemStickScreen::OnConfirmClick(UI::EventParams &params) {
+	if (!initialSetup_ && (GetExperimentalUser() != 1 || GetExperimentalMemstickSlot() != 1))
+		return;
 	switch (choice_) {
 	case CHOICE_SET_MANUAL:
 		return SetFolderManually(params);
