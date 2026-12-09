@@ -52,6 +52,10 @@ private:
 	void LaunchVSH();
 	void BrowseForUpdater();
 	void AskToErase();
+	void ChoosePSPUser();
+	void CreatePSPUser();
+	void RenamePSPUser();
+	void SwitchPSPUser(int id);
 	void SwitchNandSlot(int slot);
 	void ChooseSlot(bool memstick);
 	void EnterSlot(bool memstick);
