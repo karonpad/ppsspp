@@ -58,6 +58,16 @@ Path GetSysDirectory(PSPDirectories directoryType);
 constexpr int EXPERIMENTAL_NAND_SLOT_COUNT = 999;
 constexpr int EXPERIMENTAL_MEMSTICK_SLOT_COUNT = 999;
 enum class ExperimentalSlotKind { Nand, Memstick };
+// Creation limits are separate from the persistent ID range. Existing slots
+// and combo references remain valid even above the configured limit.
+struct ExperimentalSlotLimits {
+	int nand = 999;
+	int memstick = 999;
+	int combo = 999;
+	int gameProfiles = 999;
+};
+ExperimentalSlotLimits GetExperimentalSlotLimits();
+bool SaveExperimentalSlotLimits(const ExperimentalSlotLimits &limits, std::string *error);
 int ParseExperimentalSlot(std::string_view value);
 Path GetExperimentalMemstickBase();
 int GetExperimentalMemstickSlot();

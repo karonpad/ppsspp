@@ -1,3 +1,4 @@
+#include <algorithm>
 // Copyright (c) 2026- PPSSPP Project.
 
 // This program is free software: you can redistribute it and/or modify
@@ -121,11 +122,12 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	contentSettings->Add(new CheckBox(&g_Config.bAutoUpgradeFirmware, sy->T("Install or upgrade firmware from game discs"),
 		sy->T("AutoUpgradeFirmwareDesc", "Most game discs carry a firmware updater. Install it when there's no firmware yet, or when the disc's is newer.")));
 
+	const auto limits = GetExperimentalSlotLimits();
 	ChoiceGroup *slotInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
-	slotInfo->Add(new TextView(StringFromFormat("%03d / 999 - %s", GetExperimentalNandSlot(), GetExperimentalSlotName(ExperimentalSlotKind::Nand, GetExperimentalNandSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
+	slotInfo->Add(new TextView(StringFromFormat("%03d / %03d - %s", GetExperimentalNandSlot(), limits.nand, GetExperimentalSlotName(ExperimentalSlotKind::Nand, GetExperimentalNandSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
 	slotInfo->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(nandRoot_)));
 	ChoiceGroup *msInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalMemstickSlots", "Memory Stick users")));
-	msInfo->Add(new TextView(StringFromFormat("%03d / 999 - %s", GetExperimentalMemstickSlot(), GetExperimentalSlotName(ExperimentalSlotKind::Memstick, GetExperimentalMemstickSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+	msInfo->Add(new TextView(StringFromFormat("%03d / %03d - %s", GetExperimentalMemstickSlot(), limits.memstick, GetExperimentalSlotName(ExperimentalSlotKind::Memstick, GetExperimentalMemstickSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 	msInfo->Add(new HintView(sy->T("ExperimentalSlotsHint", "NAND and Memory Stick slots are independent. Switching Memory Stick users restarts the app.")));
 
 	ChoiceGroup *comboInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalCombos", "Combo profiles")));
@@ -134,6 +136,10 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 		comboInfo->Add(new TextView(StringFromFormat("%03d - %s", active.id, active.name.c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 	else
 		comboInfo->Add(new TextView(sy->T("ExperimentalManualPair", "Manual combination"), ALIGN_LEFT, false));
+
+	ChoiceGroup *limitInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalSlotLimits", "Slot limits")));
+	limitInfo->Add(new TextView(StringFromFormat("NAND: %d / MS: %d / Combo: %d", limits.nand, limits.memstick, limits.combo), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+	limitInfo->Add(new HintView(sy->T("ExperimentalSlotLimitsHint", "New slots are limited; existing NAND, Memory Stick, combos and game profiles remain available. Save states outside their limit are hidden in the pause menu until the limit is raised. No files are deleted.")));
 
 	ChoiceGroup *capacityInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalCapacityTitle", "Virtual Memory Stick capacity")));
 	capacityInfo->Add(new TextView(StringFromFormat("%d GiB (%.3g TiB)", g_Config.iMemStickSizeGB, g_Config.iMemStickSizeGB / 1024.0), ALIGN_LEFT, false));
@@ -218,13 +224,14 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 
 	ChoiceGroup *slotActions = groups->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
 	const int slot = GetExperimentalNandSlot();
+	const auto limits = GetExperimentalSlotLimits();
 	const bool canSwitch = !restartPending_ && !gameRunning && !scanning && scanned_ &&
 		g_Config.nandRootDirectory == GetExperimentalNandSlotPath(slot);
 	Choice *previous = slotActions->Add(new Choice(sy->T("ExperimentalPreviousSlot", "Previous slot")));
 	previous->SetEnabled(canSwitch && slot > 1);
-	previous->OnClick.Add([this, slot](UI::EventParams &) { SwitchNandSlot(slot - 1); });
+	previous->OnClick.Add([this, slot, limits](UI::EventParams &) { SwitchNandSlot(std::min(slot - 1, limits.nand)); });
 	Choice *next = slotActions->Add(new Choice(sy->T("ExperimentalNextSlot", "Next slot")));
-	next->SetEnabled(canSwitch && slot < EXPERIMENTAL_NAND_SLOT_COUNT);
+	next->SetEnabled(canSwitch && slot < limits.nand);
 	next->OnClick.Add([this, slot](UI::EventParams &) { SwitchNandSlot(slot + 1); });
 	auto addSlotAction = [&](ChoiceGroup *group, std::string_view label, std::function<void()> callback) {
 		Choice *choice = group->Add(new Choice(label));
@@ -252,6 +259,57 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(combos, sy->T("ExperimentalSaveCombo", "Save current pair as combo"), [this]() { EditCombo(false); });
 	addSlotAction(combos, sy->T("ExperimentalRenameCombo", "Rename combo"), [this]() { EditCombo(true); });
 	addSlotAction(combos, sy->T("ExperimentalDeleteCombo", "Delete combo"), [this]() { RemoveCombo(); });
+
+	ChoiceGroup *limitGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalSlotLimits", "Slot limits")));
+	const char *limitKeys[] = {"ExperimentalNandLimit", "ExperimentalMemstickLimit", "ExperimentalComboLimit", "ExperimentalGameProfileLimit", "Savestate slot count"};
+	const char *limitNames[] = {"NAND creation limit", "Memory Stick creation limit", "Combo creation limit", "Game profiles per game", "Savestate slot count"};
+	const int values[] = {limits.nand, limits.memstick, limits.combo, limits.gameProfiles, g_Config.iSaveStateSlotCount};
+	for (int kind = 0; kind < 5; ++kind) {
+		const std::string title(sy->T(limitKeys[kind], limitNames[kind]));
+		Choice *choice = limitGroup->Add(new Choice(title + StringFromFormat(": %d", values[kind])));
+		choice->SetEnabled(!restartPending_ && !gameRunning && System_GetPropertyBool(SYSPROP_HAS_TEXT_INPUT_DIALOG));
+		choice->OnClick.Add([this, kind, title, initial = values[kind]](UI::EventParams &) {
+			if (restartPending_ || PSP_IsInited())
+				return;
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			const std::string prompt = title + " " + std::string(sy->T("ExperimentalLimitRange", "(1-999)"));
+			System_InputBoxGetString(GetRequesterToken(), prompt, std::to_string(initial), false,
+				[this, kind](std::string_view value, int) {
+				if (restartPending_ || PSP_IsInited())
+					return;
+				const int limit = ParseExperimentalSlot(value);
+				if (!limit) {
+					g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid slot limit (1-999)", 4.0f);
+					return;
+				}
+				if (kind == 4) {
+					const int oldCount = g_Config.iSaveStateSlotCount;
+					const int oldSlot = g_Config.iCurrentStateSlot;
+					g_Config.iSaveStateSlotCount = limit;
+					g_Config.iCurrentStateSlot = std::clamp(oldSlot, 0, limit - 1);
+					if (!g_Config.Save("Experimental savestate slot limit")) {
+						g_Config.iSaveStateSlotCount = oldCount;
+						g_Config.iCurrentStateSlot = oldSlot;
+						g_OSD.Show(OSDType::MESSAGE_ERROR, "Couldn't save savestate slot limit", 4.0f);
+					}
+				} else {
+					auto next = GetExperimentalSlotLimits();
+					if (kind == 0)
+						next.nand = limit;
+					else if (kind == 1)
+						next.memstick = limit;
+					else if (kind == 2)
+						next.combo = limit;
+					else
+						next.gameProfiles = limit;
+					std::string error;
+					if (!SaveExperimentalSlotLimits(next, &error))
+						g_OSD.Show(OSDType::MESSAGE_ERROR, "Slot limit save failed", error);
+				}
+				RecreateViews();
+			});
+		});
+	}
 
 	ChoiceGroup *capacityGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalCapacityTitle", "Virtual Memory Stick capacity")));
 	const int currentSize = g_Config.iMemStickSizeGB;
@@ -390,7 +448,11 @@ void FirmwareScreen::ChooseSlot(bool memstick) {
 	for (int slot : slots) {
 		if (slot == current)
 			selected = (int)labels.size();
-		labels.push_back(StringFromFormat("%03d - %s", slot, GetExperimentalSlotName(kind, slot).c_str()));
+		std::string label = StringFromFormat("%03d - %s", slot, GetExperimentalSlotName(kind, slot).c_str());
+		const auto limits = GetExperimentalSlotLimits();
+		if (slot > (memstick ? limits.memstick : limits.nand))
+			label += " *";
+		labels.push_back(std::move(label));
 	}
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
 	screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalSlotList", "Select saved slot"), labels, selected, [this, memstick, slots](int index) {
@@ -519,7 +581,7 @@ void FirmwareScreen::EditCombo(bool renameOnly) {
 			else if (combo.id > freeId)
 				break;
 		}
-		initial = StringFromFormat("%03d ", freeId <= 999 ? freeId : 1);
+		initial = StringFromFormat("%03d ", freeId <= GetExperimentalSlotLimits().combo ? freeId : 1);
 	}
 	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalComboInput", "Enter number and name (e.g. 001 My PSP)"), initial, false,
 		[this, renameOnly](std::string_view value, int) {

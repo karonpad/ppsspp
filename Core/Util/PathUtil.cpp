@@ -107,6 +107,8 @@ static int experimentalNandSlot = 1;
 static int experimentalMemstickSlot = 1;
 static Path experimentalMemstickBase;
 static int experimentalActiveCombo = 0;
+static ExperimentalSlotLimits experimentalSlotLimits;
+static bool experimentalSlotLimitsLoaded = false;
 
 int ParseExperimentalSlot(std::string_view value) {
 	if (value.empty() || value.size() > 3)
@@ -130,6 +132,8 @@ int GetExperimentalMemstickSlot() {
 
 void SetExperimentalMemstickBase(const Path &base) {
 	experimentalMemstickBase = base;
+	experimentalSlotLimits = {};
+	experimentalSlotLimitsLoaded = false;
 	experimentalMemstickSlot = 1;
 	experimentalActiveCombo = 0;
 }
@@ -223,6 +227,87 @@ static bool LoadUsableSelection(SlotSelection *s) {
 	WARN_LOG(Log::System, "Experimental selection target missing, trying previous pair");
 	return ReadSelection(1 - latest, s) && SelectionTargetsExist(*s);
 }
+// The limits have their own alternating journal in the shared base. They
+// never alter selection markers, filenames, or existing profile definitions.
+static Path SlotLimitsPath(int index) {
+	return ExperimentalBasePSP() / "SYSTEM" / StringFromFormat("experimental-slot-limits-%d.txt", index);
+}
+
+static bool ValidSlotLimits(const ExperimentalSlotLimits &limits) {
+	for (int n : {limits.nand, limits.memstick, limits.combo, limits.gameProfiles})
+		if (n < 1 || n > 999)
+			return false;
+	return true;
+}
+
+static std::string EncodeSlotLimits(int generation, const ExperimentalSlotLimits &limits) {
+	return StringFromFormat("SL1:%09d:%03d:%03d:%03d:%03d\n",
+		generation, limits.nand, limits.memstick, limits.combo, limits.gameProfiles);
+}
+
+static int LatestSlotLimits(ExperimentalSlotLimits *limits, int *generation) {
+	int latest = -1;
+	*generation = 0;
+	*limits = {};
+	for (int i = 0; i < 2; ++i) {
+		std::string data;
+		if (!File::ReadBinaryFileToString(SlotLimitsPath(i), &data))
+			continue;
+		if (data.size() != 30 || data.compare(0, 4, "SL1:") != 0)
+			continue;
+		const std::string_view v(data);
+		const int gen = ParseDigits(v.substr(4, 9));
+		ExperimentalSlotLimits candidate;
+		candidate.nand = ParseDigits(v.substr(14, 3));
+		candidate.memstick = ParseDigits(v.substr(18, 3));
+		candidate.combo = ParseDigits(v.substr(22, 3));
+		candidate.gameProfiles = ParseDigits(v.substr(26, 3));
+		if (gen <= *generation || !ValidSlotLimits(candidate) || EncodeSlotLimits(gen, candidate) != data)
+			continue;
+		*generation = gen;
+		*limits = candidate;
+		latest = i;
+	}
+	return latest;
+}
+
+ExperimentalSlotLimits GetExperimentalSlotLimits() {
+	if (GetExperimentalMemstickBase().empty())
+		return {};
+	if (!experimentalSlotLimitsLoaded) {
+		int generation;
+		LatestSlotLimits(&experimentalSlotLimits, &generation);
+		experimentalSlotLimitsLoaded = true;
+	}
+	return experimentalSlotLimits;
+}
+
+bool SaveExperimentalSlotLimits(const ExperimentalSlotLimits &limits, std::string *error) {
+	if (GetExperimentalMemstickBase().empty() || !ValidSlotLimits(limits)) {
+		*error = "Invalid slot limits (1-999)";
+		return false;
+	}
+	ExperimentalSlotLimits old;
+	int generation;
+	const int latest = LatestSlotLimits(&old, &generation);
+	if (generation >= 999999999) {
+		*error = "Slot limits generation limit reached";
+		return false;
+	}
+	// If neither record is readable but one exists, avoid replacing it.
+	if (latest < 0 && (File::Exists(SlotLimitsPath(0)) || File::Exists(SlotLimitsPath(1)))) {
+		*error = "Existing slot limits could not be read";
+		return false;
+	}
+	if (!WriteVerifiedSlotText(SlotLimitsPath(latest == 0 ? 1 : 0), EncodeSlotLimits(generation + 1, limits))) {
+		*error = "Couldn't save slot limits";
+		return false;
+	}
+	experimentalSlotLimits = limits;
+	experimentalSlotLimitsLoaded = true;
+	return true;
+}
+
 static bool PersistSelection(int nand, int memstick, int combo, std::string *error) {
 	SlotSelection old;
 	const int latest = LatestSelection(&old);
@@ -274,6 +359,10 @@ bool ScheduleExperimentalMemstickSlot(int slot, std::string *error) {
 		return false;
 	}
 	const Path target = GetExperimentalMemstickSlotPath(slot);
+	if (slot > GetExperimentalSlotLimits().memstick && !File::IsDirectory(target)) {
+		*error = "New Memory Stick slot exceeds the configured limit";
+		return false;
+	}
 	if (!File::CreateFullPath(target) || !File::IsDirectory(target) || !File::IsDirectoryWritable(target)) {
 		*error = "Couldn't create memory stick slot: " + target.ToString();
 		return false;
@@ -412,6 +501,10 @@ bool SelectExperimentalNandSlot(int slot, std::string *error) {
 		return false;
 	}
 	const Path target = GetExperimentalNandSlotPath(slot);
+	if (slot > GetExperimentalSlotLimits().nand && !File::IsDirectory(target)) {
+		*error = "New NAND slot exceeds the configured limit";
+		return false;
+	}
 	if (!File::CreateFullPath(target) || !File::IsDirectory(target)) {
 		*error = "Couldn't create NAND slot: " + target.ToString();
 		return false;
@@ -481,6 +574,13 @@ bool SaveExperimentalCombo(const ExperimentalCombo &combo, std::string *error) {
 		!ValidComboName(combo.name)) {
 		*error = "Invalid combo number or name (1-180 UTF-8 bytes)";
 		return false;
+	}
+	if (combo.id > GetExperimentalSlotLimits().combo) {
+		ExperimentalCombo existing;
+		if (!ReadExperimentalCombo(combo.id, &existing)) {
+			*error = "New combo exceeds the configured limit";
+			return false;
+		}
 	}
 	const std::string record = StringFromFormat("%03d:%03d\n", combo.nand, combo.memstick) + combo.name;
 	if (!WriteVerifiedSlotText(ComboFile(combo.id), record)) {
@@ -716,6 +816,13 @@ bool SaveExperimentalGameProfiles(std::string_view gameId, const ExperimentalGam
 	const int latest = LatestGameProfiles(gameId, &old);
 	if (latest == -2 || old.generation != profiles.generation || old.generation >= 999999999) {
 		*error = "Game profile changed or could not be read; reopen the settings";
+		return false;
+	}
+	// Existing over-limit profiles can still be edited, reordered and used.
+	// Only growth is blocked, so reducing the cap cannot invalidate a journal.
+	if (profiles.entries.size() > old.entries.size() &&
+		profiles.entries.size() > (size_t)GetExperimentalSlotLimits().gameProfiles) {
+		*error = "New game profile exceeds the configured limit";
 		return false;
 	}
 	ExperimentalGameProfiles next = profiles;

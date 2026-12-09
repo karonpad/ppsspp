@@ -644,12 +644,15 @@ void GameScreen::CreateSettingsViews(UI::ViewGroup *rightColumn, bool inPopup) {
 			error->SetEnabled(false);
 		} else {
 			std::string modeLabel(ga->T("ExperimentalGameCombo", "Game combo"));
-			modeLabel += StringFromFormat(" (%d/999): ", (int)profiles.entries.size());
+			const int profileLimit = GetExperimentalSlotLimits().gameProfiles;
+			modeLabel += StringFromFormat(" (%d/%d): ", (int)profiles.entries.size(), profileLimit);
 			const char *keys[] = {"ExperimentalGameComboCurrent", "ExperimentalGameComboAsk", "ExperimentalGameComboDefault", "ExperimentalGameComboLast"};
 			const char *names[] = {"Use current environment", "Ask every time", "Use default profile", "Use last profile"};
 			modeLabel += ga->T(keys[(int)profiles.mode], names[(int)profiles.mode]);
 			group->Add(new Choice(modeLabel))->OnClick.Add([this](UI::EventParams &) { ChooseGameComboMode(); });
-			group->Add(new Choice(ga->T("ExperimentalGameComboAdd", "Add launch profile")))->OnClick.Add([this](UI::EventParams &) { AddGameComboProfile(); });
+			Choice *addProfile = group->Add(new Choice(ga->T("ExperimentalGameComboAdd", "Add launch profile")));
+			addProfile->SetEnabled(profiles.entries.size() < (size_t)profileLimit);
+			addProfile->OnClick.Add([this](UI::EventParams &) { AddGameComboProfile(); });
 			if (!profiles.entries.empty()) {
 				const char *editKeys[] = {"ExperimentalGameComboView", "ExperimentalGameComboName", "ExperimentalGameComboMemo", "ExperimentalGameComboSetDefault", "ExperimentalGameComboMove", "ExperimentalGameComboRemove"};
 				const char *editNames[] = {"View profiles", "Rename profile", "Edit memo", "Set default profile", "Move profile", "Remove profile"};
@@ -739,7 +742,7 @@ void GameScreen::AddGameComboProfile() {
 		return;
 	const std::string gameId = info_->id;
 	ExperimentalGameProfiles p;
-	if (!ReadExperimentalGameProfiles(gameId, &p) || p.entries.size() >= 999) {
+	if (!ReadExperimentalGameProfiles(gameId, &p) || p.entries.size() >= (size_t)GetExperimentalSlotLimits().gameProfiles) {
 		g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile limit or read error", 5.0f);
 		return;
 	}
