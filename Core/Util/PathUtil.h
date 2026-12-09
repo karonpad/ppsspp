@@ -90,6 +90,24 @@ bool ScheduleExperimentalCombo(int id, std::string *error);
 bool IsExperimentalGameComboID(std::string_view gameId);
 bool ReadExperimentalGameCombo(std::string_view gameId, int *comboId);
 bool SaveExperimentalGameCombo(std::string_view gameId, int comboId, std::string *error);
+enum class ExperimentalGameComboMode { Current = 0, Ask = 1, Default = 2, Last = 3 };
+struct ExperimentalGameComboEntry {
+	int id = 0;
+	int combo = 0;
+	std::string name;
+	std::string memo;
+};
+struct ExperimentalGameProfiles {
+	int generation = 0;
+	ExperimentalGameComboMode mode = ExperimentalGameComboMode::Current;
+	int defaultId = 0;
+	int lastId = 0;
+	std::vector<ExperimentalGameComboEntry> entries;
+};
+bool ReadExperimentalGameProfiles(std::string_view gameId, ExperimentalGameProfiles *profiles);
+bool SaveExperimentalGameProfiles(std::string_view gameId, const ExperimentalGameProfiles &profiles, std::string *error);
+const ExperimentalGameComboEntry *FindExperimentalGameEntry(const ExperimentalGameProfiles &profiles, int id);
+std::string DescribeExperimentalGameEntry(const ExperimentalGameComboEntry &entry);
 bool CreateSysDirectories();
 Path GetGameConfigFilePath(const Path &searchPath, std::string_view gameId, bool *exists);
 bool TryUpdateSavedPath(Path *path);

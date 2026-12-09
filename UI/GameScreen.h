@@ -65,6 +65,9 @@ protected:
 private:
 	// Event handlers
 	void OnGameSettings(UI::EventParams &e);
+	void AddGameComboProfile();
+	void EditGameComboProfile(int action);
+	void ChooseGameComboMode();
 	void OnDeleteSaveData(UI::EventParams &e);
 	void OnDeleteGame(UI::EventParams &e);
 	void OnCreateConfig(UI::EventParams &e);

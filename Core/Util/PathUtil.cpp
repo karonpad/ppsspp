@@ -580,6 +580,153 @@ bool SaveExperimentalGameCombo(std::string_view gameId, int comboId, std::string
 	return true;
 }
 
+static Path GameProfilesFile(std::string_view gameId, int index) {
+	return ExperimentalBasePSP() / "SYSTEM" / "EXPERIMENTAL-GAME-COMBOS" /
+		(std::string(gameId) + StringFromFormat(".multi-%d.txt", index));
+}
+
+const ExperimentalGameComboEntry *FindExperimentalGameEntry(const ExperimentalGameProfiles &p, int id) {
+	for (const auto &entry : p.entries)
+		if (entry.id == id)
+			return &entry;
+	return nullptr;
+}
+
+std::string DescribeExperimentalGameEntry(const ExperimentalGameComboEntry &entry) {
+	ExperimentalCombo combo;
+	std::string label = StringFromFormat("%03d - %s [C:%03d", entry.id, entry.name.c_str(), entry.combo);
+	if (ReadExperimentalCombo(entry.combo, &combo))
+		label += StringFromFormat(" N:%03d / MS:%03d]", combo.nand, combo.memstick);
+	else
+		label += " / missing]";
+	if (!entry.memo.empty())
+		label += " - " + entry.memo;
+	return label;
+}
+
+static bool ValidGameProfiles(const ExperimentalGameProfiles &p) {
+	const int mode = (int)p.mode;
+	if (p.generation < 0 || p.generation > 999999999 || mode < 0 || mode > 3 || p.entries.size() > 999)
+		return false;
+	bool used[1000]{};
+	for (const auto &e : p.entries) {
+		if (e.id < 1 || e.id > 999 || used[e.id] || e.combo < 1 || e.combo > 999 ||
+			!ValidComboName(e.name) || e.memo.size() > 512)
+			return false;
+		used[e.id] = true;
+		for (unsigned char ch : e.memo)
+			if (ch < 32 || ch == 127)
+				return false;
+	}
+	const auto validRef = [&](int id) { return id == 0 || (id >= 1 && id <= 999 && used[id]); };
+	return validRef(p.defaultId) && validRef(p.lastId) &&
+		(p.mode == ExperimentalGameComboMode::Current || (!p.entries.empty() && p.defaultId != 0));
+}
+
+static std::string EncodeGameProfiles(const ExperimentalGameProfiles &p) {
+	std::string data = StringFromFormat("GCP1:%09d:%d:%03d:%03d\n", p.generation, (int)p.mode, p.defaultId, p.lastId);
+	for (const auto &e : p.entries)
+		data += StringFromFormat("%03d:%03d:", e.id, e.combo) + e.name + "\t" + e.memo + "\n";
+	return data;
+}
+
+static bool DecodeGameProfiles(std::string_view data, ExperimentalGameProfiles *out) {
+	if (data.size() < 25 || data.size() > 710000 || data.substr(0, 5) != "GCP1:" ||
+		data[14] != ':' || data[16] != ':' || data[20] != ':' || data[24] != '\n')
+		return false;
+	ExperimentalGameProfiles p;
+	p.generation = ParseDigits(data.substr(5, 9));
+	p.mode = (ExperimentalGameComboMode)ParseDigits(data.substr(15, 1));
+	p.defaultId = ParseDigits(data.substr(17, 3));
+	p.lastId = ParseDigits(data.substr(21, 3));
+	if (p.generation <= 0)
+		return false;
+	size_t offset = 25;
+	while (offset < data.size()) {
+		const size_t end = data.find('\n', offset);
+		if (end == std::string_view::npos || p.entries.size() >= 999)
+			return false;
+		const auto line = data.substr(offset, end - offset);
+		const size_t tab = line.find('\t');
+		if (line.size() < 10 || line[3] != ':' || line[7] != ':' || tab == std::string_view::npos || tab < 9)
+			return false;
+		ExperimentalGameComboEntry e;
+		e.id = ParseDigits(line.substr(0, 3));
+		e.combo = ParseDigits(line.substr(4, 3));
+		e.name = std::string(line.substr(8, tab - 8));
+		e.memo = std::string(line.substr(tab + 1));
+		p.entries.push_back(std::move(e));
+		offset = end + 1;
+	}
+	if (!ValidGameProfiles(p) || EncodeGameProfiles(p) != data)
+		return false;
+	*out = std::move(p);
+	return true;
+}
+
+// A separate two-record journal leaves the old single-binding file untouched.
+static int LatestGameProfiles(std::string_view gameId, ExperimentalGameProfiles *out) {
+	int latest = -1;
+	bool hadFile = false;
+	for (int i = 0; i < 2; ++i) {
+		const Path path = GameProfilesFile(gameId, i);
+		std::string data;
+		if (!File::ReadBinaryFileToString(path, &data)) {
+			hadFile |= File::Exists(path);
+			continue;
+		}
+		hadFile = true;
+		ExperimentalGameProfiles p;
+		if (DecodeGameProfiles(data, &p) && (latest < 0 || p.generation > out->generation)) {
+			*out = std::move(p);
+			latest = i;
+		}
+	}
+	return latest < 0 && hadFile ? -2 : latest;
+}
+
+bool ReadExperimentalGameProfiles(std::string_view gameId, ExperimentalGameProfiles *profiles) {
+	*profiles = {};
+	if (!IsExperimentalGameComboID(gameId) || GetExperimentalMemstickBase().empty())
+		return true;
+	const int latest = LatestGameProfiles(gameId, profiles);
+	if (latest >= 0)
+		return true;
+	if (latest == -2)
+		return false;
+	int legacy = 0;
+	if (!ReadExperimentalGameCombo(gameId, &legacy))
+		return false;
+	if (legacy) {
+		ExperimentalCombo combo;
+		const std::string name = ReadExperimentalCombo(legacy, &combo) ? combo.name : StringFromFormat("Combo %03d", legacy);
+		profiles->entries.push_back({1, legacy, name, ""});
+		profiles->mode = ExperimentalGameComboMode::Default;
+		profiles->defaultId = 1;
+	}
+	return true;
+}
+
+bool SaveExperimentalGameProfiles(std::string_view gameId, const ExperimentalGameProfiles &profiles, std::string *error) {
+	if (!IsExperimentalGameComboID(gameId) || GetExperimentalMemstickBase().empty() || !ValidGameProfiles(profiles)) {
+		*error = "Invalid game profile (name: 1-180 bytes, memo: 0-512 bytes, single line)";
+		return false;
+	}
+	ExperimentalGameProfiles old;
+	const int latest = LatestGameProfiles(gameId, &old);
+	if (latest == -2 || old.generation != profiles.generation || old.generation >= 999999999) {
+		*error = "Game profile changed or could not be read; reopen the settings";
+		return false;
+	}
+	ExperimentalGameProfiles next = profiles;
+	++next.generation;
+	if (!WriteVerifiedSlotText(GameProfilesFile(gameId, latest == 0 ? 1 : 0), EncodeGameProfiles(next))) {
+		*error = "Couldn't save game profiles";
+		return false;
+	}
+	return true;
+}
+
 Path GetSysDirectory(PSPDirectories directoryType) {
 	const Path &memStickDirectory = g_Config.memStickDirectory;
 	const Path pspDirectory = GetPSPFolderOf(memStickDirectory);

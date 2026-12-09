@@ -72,44 +72,80 @@ static void LaunchInEmuScreen(ScreenManager *screenManager, Screen *currentScree
 	screenManager->switchScreen(emuScreen);
 }
 
-bool PrepareExperimentalGameCombo(ScreenManager *screenManager, std::string_view gameId) {
-	if (!IsExperimentalGameComboID(gameId))
-		return true;
-	auto ga = GetI18NCategory(I18NCat::GAME);
-	int id = 0;
-	if (!ReadExperimentalGameCombo(gameId, &id)) {
-		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboReadError", "Could not read game combo binding"), 5.0f);
-		return false;
+// Run callbacks when the popup finishes, rather than pushing another
+// popup while the first is still in its lead-out animation.
+class ExperimentalChoicePopup : public UI::ListPopupScreen {
+public:
+	ExperimentalChoicePopup(std::string_view title, const std::vector<std::string> &items, int selected, std::function<void(int)> callback)
+		: UI::ListPopupScreen(title, items, selected), callback_(std::move(callback)) {}
+	void onFinish(DialogResult reason) override {
+		if (reason == DR_OK && callback_)
+			callback_(GetChoice());
 	}
-	if (id == 0)
-		return true;
-	ExperimentalCombo combo;
-	if (!ReadExperimentalCombo(id, &combo)) {
-		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboMissing", "Assigned combo is missing. Change the game combo in game details."), 5.0f);
-		return false;
-	}
-	if (g_Config.nandRootDirectory == GetExperimentalNandSlotPath(combo.nand) &&
+private:
+	std::function<void(int)> callback_;
+};
+
+void ShowExperimentalChoice(ScreenManager *screenManager, std::string_view title, const std::vector<std::string> &items, int selected, std::function<void(int)> callback) {
+	screenManager->push(new ExperimentalChoicePopup(title, items, selected, std::move(callback)));
+}
+
+static bool ExperimentalComboMatches(const ExperimentalCombo &combo) {
+	return g_Config.nandRootDirectory == GetExperimentalNandSlotPath(combo.nand) &&
 		GetExperimentalNandSlot() == combo.nand && GetExperimentalMemstickSlot() == combo.memstick &&
 		g_Config.memStickDirectory == GetExperimentalMemstickSlotPath(combo.memstick) &&
 		File::IsDirectory(GetExperimentalMemstickSlotPath(combo.memstick)) &&
-		(combo.nand == 1 || File::IsDirectory(GetExperimentalNandSlotPath(combo.nand))))
-		return true;
+		(combo.nand == 1 || File::IsDirectory(GetExperimentalNandSlotPath(combo.nand)));
+}
 
-	if (PSP_IsInited()) {
-		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboStop", "Stop emulation before switching game combo"), 5.0f);
-		return false;
+static void LaunchWithGameEntry(ScreenManager *screenManager, const Path &path, const std::string &gameId, int entryId) {
+	if (PSP_IsInited() || GamePacker::IsPacking(path))
+		return;
+	auto ga = GetI18NCategory(I18NCat::GAME);
+	ExperimentalGameProfiles profiles;
+	if (!ReadExperimentalGameProfiles(gameId, &profiles)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboReadError", "Could not read game combo binding"), 5.0f);
+		return;
+	}
+	if (entryId == 0) {
+		screenManager->switchScreen(new EmuScreen(path));
+		return;
+	}
+	const auto *entry = FindExperimentalGameEntry(profiles, entryId);
+	ExperimentalCombo combo;
+	if (!entry || !ReadExperimentalCombo(entry->combo, &combo)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboMissing", "Assigned combo is missing. Change the game combo in game details."), 5.0f);
+		return;
+	}
+	if (ExperimentalComboMatches(combo)) {
+		// Remember the selected launch profile, not a successful game boot.
+		if (profiles.lastId != entryId) {
+			profiles.lastId = entryId;
+			std::string error;
+			if (!SaveExperimentalGameProfiles(gameId, profiles, &error)) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile save failed", error);
+				return;
+			}
+		}
+		screenManager->switchScreen(new EmuScreen(path));
+		return;
 	}
 	auto di = GetI18NCategory(I18NCat::DIALOG);
-	std::string prompt = std::string(ga->T("ExperimentalGameComboRestart", "This game uses another combo. Restart to switch environments, then select the game again."));
-	prompt += "\n\n" + StringFromFormat("%03d - %s [N:%03d / MS:%03d]", combo.id, combo.name.c_str(), combo.nand, combo.memstick);
-	const std::string bindingId(gameId);
-	screenManager->push(new UI::MessagePopupScreen(ga->T("ExperimentalGameCombo", "Game combo"), prompt, di->T("Restart"), di->T("Cancel"), [bindingId, combo](bool yes) {
+	std::string prompt(ga->T("ExperimentalGameComboRestart", "This game uses another combo. Restart to switch environments, then select the game again."));
+	prompt += "\n\n" + DescribeExperimentalGameEntry(*entry);
+	screenManager->push(new UI::MessagePopupScreen(ga->T("ExperimentalGameCombo", "Game combo"), prompt, di->T("Restart"), di->T("Cancel"),
+		[gameId, entryId, combo](bool yes) {
 		if (!yes || PSP_IsInited())
 			return;
-		int assigned = 0;
+		ExperimentalGameProfiles current;
 		ExperimentalCombo latest;
-		if (!ReadExperimentalGameCombo(bindingId, &assigned) || assigned != combo.id ||
-			!ReadExperimentalCombo(assigned, &latest) || latest.nand != combo.nand || latest.memstick != combo.memstick) {
+		if (!ReadExperimentalGameProfiles(gameId, &current)) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile read failed", 5.0f);
+			return;
+		}
+		const auto *chosen = FindExperimentalGameEntry(current, entryId);
+		if (!chosen || chosen->combo != combo.id || !ReadExperimentalCombo(combo.id, &latest) ||
+			latest.nand != combo.nand || latest.memstick != combo.memstick) {
 			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo changed; select the game again", 5.0f);
 			return;
 		}
@@ -118,15 +154,43 @@ bool PrepareExperimentalGameCombo(ScreenManager *screenManager, std::string_view
 			return;
 		}
 		std::string error;
-		if (!ScheduleExperimentalCombo(assigned, &error)) {
+		if (!ScheduleExperimentalCombo(combo.id, &error)) {
 			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo switch failed", error);
 			return;
 		}
-		// Do not start a game until the restarted process has loaded and
-		// verified its selected environment. The user selects it again.
 		System_RestartApp("");
 	}));
-	return false;
+}
+
+void LaunchExperimentalGame(ScreenManager *screenManager, std::string_view gameId, const Path &path) {
+	if (PSP_IsInited() || GamePacker::IsPacking(path))
+		return;
+	ExperimentalGameProfiles p;
+	auto ga = GetI18NCategory(I18NCat::GAME);
+	if (!ReadExperimentalGameProfiles(gameId, &p)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboReadError", "Could not read game combo binding"), 5.0f);
+		return;
+	}
+	const std::string bindingId(gameId);
+	if (p.mode == ExperimentalGameComboMode::Current || p.entries.empty()) {
+		screenManager->switchScreen(new EmuScreen(path));
+	} else if (p.mode == ExperimentalGameComboMode::Ask) {
+		std::vector<std::string> labels;
+		int selected = -1;
+		for (const auto &e : p.entries) {
+			if (e.id == (p.lastId ? p.lastId : p.defaultId))
+				selected = (int)labels.size();
+			labels.push_back(DescribeExperimentalGameEntry(e));
+		}
+		ShowExperimentalChoice(screenManager, ga->T("ExperimentalGameComboSelect", "Choose launch profile"), labels, selected,
+			[screenManager, path, bindingId, p](int index) {
+				if (index >= 0 && index < (int)p.entries.size())
+					LaunchWithGameEntry(screenManager, path, bindingId, p.entries[index].id);
+			});
+	} else {
+		const int id = p.mode == ExperimentalGameComboMode::Last && p.lastId ? p.lastId : p.defaultId;
+		LaunchWithGameEntry(screenManager, path, bindingId, id);
+	}
 }
 
 static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, const Path &path) {
@@ -188,13 +252,12 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 				return;
 			}
 			waitForParamSFO();
-			if (!PrepareExperimentalGameCombo(screenManager, info->id))
-				return;
+			const std::string gameId = info->id;
 			auto ga = GetI18NCategory(I18NCat::GAME);
 			const std::vector<std::string> choices = { std::string(ga->T("Play game")), std::string(ga->T("Watch video")) };
-			UI::ListPopupScreen *popup = new UI::ListPopupScreen(ga->T("This disc has both a game and video"), choices, -1, [=](int choice) {
+			UI::ListPopupScreen *popup = new ExperimentalChoicePopup(ga->T("This disc has both a game and video"), choices, -1, [=](int choice) {
 				if (choice == 0) {
-					LaunchInEmuScreen(screenManager, currentScreen, new EmuScreen(path));
+					LaunchExperimentalGame(screenManager, gameId, path);
 				} else if (choice == 1) {
 					LaunchInEmuScreen(screenManager, currentScreen, new EmuScreen(vshPath, path, false));
 				}
@@ -237,9 +300,8 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 		case IdentifiedFileType::PSP_PBP_DIRECTORY:
 		case IdentifiedFileType::PSP_DISC_DIRECTORY:
 			waitForParamSFO();
-			if (!PrepareExperimentalGameCombo(screenManager, info->id))
-				return;
-			break;
+			LaunchExperimentalGame(screenManager, info->id, path);
+			return;
 		default:
 			break;
 		}

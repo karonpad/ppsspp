@@ -624,9 +624,7 @@ void GameScreen::CreateSettingsViews(UI::ViewGroup *rightColumn, bool inPopup) {
 		Choice *play = rightColumnItems->Add(new ChoiceGroup())->Add(new Choice(ga->T("Play"), ImageID("I_PLAY")));
 		play->OnClick.Add([this, vshPath](UI::EventParams &e) {
 			if (vshPath.empty()) {
-				if (!PrepareExperimentalGameCombo(screenManager(), info_->id))
-					return;
-				screenManager()->switchScreen(new EmuScreen(gamePath_));
+				LaunchExperimentalGame(screenManager(), info_->id, gamePath_);
 			} else {
 				screenManager()->switchScreen(new EmuScreen(vshPath, gamePath_, true));
 			}
@@ -635,50 +633,34 @@ void GameScreen::CreateSettingsViews(UI::ViewGroup *rightColumn, bool inPopup) {
 		play->SetEnabled(!GamePacker::IsPacking(gamePath_));
 	}
 
-	// The binding is shared by all memory stick users. Do not edit it while a game is running.
+	// Shared profiles are independent of the selected memory stick.
 	if (!inGame_ && (knownFlags_ & GameInfoFlags::PARAM_SFO) &&
 		(fileTypeSupportCRC || info_->fileType == IdentifiedFileType::PSP_DISC_DIRECTORY) &&
 		IsExperimentalGameComboID(info_->id)) {
-		int assigned = 0;
-		const bool readable = ReadExperimentalGameCombo(info_->id, &assigned);
-		ExperimentalCombo combo;
-		std::string label(ga->T("ExperimentalGameCombo", "Game combo"));
-		label += ": ";
-		if (!readable) {
-			label += ga->T("ExperimentalGameComboReadError", "Could not read game combo binding");
-		} else if (!assigned) {
-			label += ga->T("ExperimentalGameComboCurrent", "Use current environment");
-		} else if (ReadExperimentalCombo(assigned, &combo)) {
-			label += StringFromFormat("%03d - %s", combo.id, combo.name.c_str());
+		ExperimentalGameProfiles profiles;
+		ChoiceGroup *group = rightColumnItems->Add(new ChoiceGroup());
+		if (!ReadExperimentalGameProfiles(info_->id, &profiles)) {
+			Choice *error = group->Add(new Choice(ga->T("ExperimentalGameComboReadError", "Could not read game combo binding")));
+			error->SetEnabled(false);
 		} else {
-			label += StringFromFormat("%03d - ", assigned);
-			label += ga->T("ExperimentalGameComboUnavailable", "Missing combo");
-		}
-		Choice *binding = rightColumnItems->Add(new ChoiceGroup())->Add(new Choice(label));
-		binding->OnClick.Add([this](UI::EventParams &) {
-			auto ga = GetI18NCategory(I18NCat::GAME);
-			const std::string gameId = info_->id;
-			int assigned = 0;
-			ReadExperimentalGameCombo(gameId, &assigned);
-			const auto combos = ListExperimentalCombos();
-			std::vector<std::string> labels{std::string(ga->T("ExperimentalGameComboCurrent", "Use current environment"))};
-			int selected = assigned == 0 ? 0 : -1;
-			for (const auto &combo : combos) {
-				if (combo.id == assigned)
-					selected = (int)labels.size();
-				labels.push_back(StringFromFormat("%03d - %s [N:%03d / MS:%03d]", combo.id, combo.name.c_str(), combo.nand, combo.memstick));
-			}
-			screenManager()->push(new UI::ListPopupScreen(ga->T("ExperimentalGameCombo", "Game combo"), labels, selected, [this, gameId, combos](int index) {
-				if (index < 0 || index > (int)combos.size())
-					return;
-				std::string error;
-				if (!SaveExperimentalGameCombo(gameId, index == 0 ? 0 : combos[index - 1].id, &error)) {
-					g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo binding failed", error);
-					return;
+			std::string modeLabel(ga->T("ExperimentalGameCombo", "Game combo"));
+			modeLabel += StringFromFormat(" (%d/999): ", (int)profiles.entries.size());
+			const char *keys[] = {"ExperimentalGameComboCurrent", "ExperimentalGameComboAsk", "ExperimentalGameComboDefault", "ExperimentalGameComboLast"};
+			const char *names[] = {"Use current environment", "Ask every time", "Use default profile", "Use last profile"};
+			modeLabel += ga->T(keys[(int)profiles.mode], names[(int)profiles.mode]);
+			group->Add(new Choice(modeLabel))->OnClick.Add([this](UI::EventParams &) { ChooseGameComboMode(); });
+			group->Add(new Choice(ga->T("ExperimentalGameComboAdd", "Add launch profile")))->OnClick.Add([this](UI::EventParams &) { AddGameComboProfile(); });
+			if (!profiles.entries.empty()) {
+				const char *editKeys[] = {"ExperimentalGameComboView", "ExperimentalGameComboName", "ExperimentalGameComboMemo", "ExperimentalGameComboSetDefault", "ExperimentalGameComboMove", "ExperimentalGameComboRemove"};
+				const char *editNames[] = {"View profiles", "Rename profile", "Edit memo", "Set default profile", "Move profile", "Remove profile"};
+				for (int action = 0; action < 6; ++action) {
+					Choice *choice = group->Add(new Choice(ga->T(editKeys[action], editNames[action])));
+					if (action == 1 || action == 2 || action == 4)
+						choice->SetEnabled(System_GetPropertyBool(SYSPROP_HAS_TEXT_INPUT_DIALOG));
+					choice->OnClick.Add([this, action](UI::EventParams &) { EditGameComboProfile(action); });
 				}
-				RecreateViews();
-			}));
-		});
+			}
+		}
 	}
 
 	// Only added if something ends up in it.
@@ -723,6 +705,172 @@ void GameScreen::CreateSettingsViews(UI::ViewGroup *rightColumn, bool inPopup) {
 	if (packBarShown_) {
 		rightColumnItems->Add(new Spacer(PACK_BAR_HEIGHT));
 	}
+}
+
+void GameScreen::ChooseGameComboMode() {
+	if (inGame_ || PSP_IsInited())
+		return;
+	const std::string gameId = info_->id;
+	ExperimentalGameProfiles p;
+	if (!ReadExperimentalGameProfiles(gameId, &p))
+		return;
+	auto ga = GetI18NCategory(I18NCat::GAME);
+	std::vector<std::string> labels{std::string(ga->T("ExperimentalGameComboCurrent", "Use current environment"))};
+	if (!p.entries.empty()) {
+		labels.emplace_back(ga->T("ExperimentalGameComboAsk", "Ask every time"));
+		labels.emplace_back(ga->T("ExperimentalGameComboDefault", "Use default profile"));
+		labels.emplace_back(ga->T("ExperimentalGameComboLast", "Use last profile"));
+	}
+	ShowExperimentalChoice(screenManager(), ga->T("ExperimentalGameCombo", "Game combo"), labels, (int)p.mode, [this, gameId, p](int index) mutable {
+		if (index < 0 || index > 3 || (index != 0 && p.entries.empty()) || PSP_IsInited())
+			return;
+		p.mode = (ExperimentalGameComboMode)index;
+		if (!p.defaultId && !p.entries.empty())
+			p.defaultId = p.entries.front().id;
+		std::string error;
+		if (!SaveExperimentalGameProfiles(gameId, p, &error))
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile save failed", error);
+		RecreateViews();
+	});
+}
+
+void GameScreen::AddGameComboProfile() {
+	if (inGame_ || PSP_IsInited())
+		return;
+	const std::string gameId = info_->id;
+	ExperimentalGameProfiles p;
+	if (!ReadExperimentalGameProfiles(gameId, &p) || p.entries.size() >= 999) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile limit or read error", 5.0f);
+		return;
+	}
+	const auto combos = ListExperimentalCombos();
+	auto ga = GetI18NCategory(I18NCat::GAME);
+	if (combos.empty()) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, ga->T("ExperimentalGameComboNoCombos", "Register a combo in firmware settings first"), 5.0f);
+		return;
+	}
+	std::vector<std::string> labels;
+	for (const auto &combo : combos)
+		labels.push_back(StringFromFormat("%03d - %s [N:%03d / MS:%03d]", combo.id, combo.name.c_str(), combo.nand, combo.memstick));
+	ShowExperimentalChoice(screenManager(), ga->T("ExperimentalGameComboAdd", "Add launch profile"), labels, -1,
+		[this, gameId, p, combos](int index) mutable {
+		if (index < 0 || index >= (int)combos.size() || PSP_IsInited())
+			return;
+		ExperimentalCombo combo;
+		if (!ReadExperimentalCombo(combos[index].id, &combo)) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo not found", 5.0f);
+			return;
+		}
+		int freeId = 1;
+		while (freeId <= 999 && FindExperimentalGameEntry(p, freeId))
+			++freeId;
+		if (freeId > 999)
+			return;
+		auto save = [this, gameId, p, combo, freeId](std::string_view name) mutable {
+			if (PSP_IsInited())
+				return;
+			p.entries.push_back({freeId, combo.id, name.empty() ? combo.name : std::string(name), ""});
+			if (!p.defaultId) {
+				p.defaultId = freeId;
+				p.mode = ExperimentalGameComboMode::Default;
+			} else if (p.entries.size() == 2 && p.mode == ExperimentalGameComboMode::Default) {
+				p.mode = ExperimentalGameComboMode::Ask;
+			}
+			std::string error;
+			if (!SaveExperimentalGameProfiles(gameId, p, &error))
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile save failed", error);
+			RecreateViews();
+		};
+		if (System_GetPropertyBool(SYSPROP_HAS_TEXT_INPUT_DIALOG)) {
+			auto ga = GetI18NCategory(I18NCat::GAME);
+			System_InputBoxGetString(GetRequesterToken(), ga->T("ExperimentalGameComboName", "Rename profile"), combo.name, false,
+				[save](std::string_view name, int) mutable { save(name); });
+		} else {
+			save(combo.name);
+		}
+	});
+}
+
+void GameScreen::EditGameComboProfile(int action) {
+	if (inGame_ || PSP_IsInited())
+		return;
+	const std::string gameId = info_->id;
+	ExperimentalGameProfiles p;
+	if (!ReadExperimentalGameProfiles(gameId, &p) || p.entries.empty())
+		return;
+	auto ga = GetI18NCategory(I18NCat::GAME);
+	std::vector<std::string> labels;
+	for (const auto &e : p.entries) {
+		std::string label;
+		if (e.id == p.defaultId)
+			label += "* ";
+		if (e.id == p.lastId)
+			label += "> ";
+		label += DescribeExperimentalGameEntry(e);
+		labels.push_back(std::move(label));
+	}
+	const char *keys[] = {"ExperimentalGameComboView", "ExperimentalGameComboName", "ExperimentalGameComboMemo", "ExperimentalGameComboSetDefault", "ExperimentalGameComboMove", "ExperimentalGameComboRemove"};
+	const char *names[] = {"View profiles", "Rename profile", "Edit memo", "Set default profile", "Move profile", "Remove profile"};
+	if (action < 0 || action > 5)
+		return;
+	ShowExperimentalChoice(screenManager(), ga->T(keys[action], names[action]), labels, -1,
+		[this, gameId, p, action](int index) mutable {
+		if (index < 0 || index >= (int)p.entries.size() || PSP_IsInited())
+			return;
+		auto ga = GetI18NCategory(I18NCat::GAME);
+		auto di = GetI18NCategory(I18NCat::DIALOG);
+		const auto entry = p.entries[index];
+		auto save = [this, gameId](const ExperimentalGameProfiles &next) {
+			if (PSP_IsInited())
+				return;
+			std::string error;
+			if (!SaveExperimentalGameProfiles(gameId, next, &error))
+				g_OSD.Show(OSDType::MESSAGE_ERROR, "Game profile save failed", error);
+			RecreateViews();
+		};
+		if (action == 0) {
+			screenManager()->push(new UI::MessagePopupScreen(entry.name, DescribeExperimentalGameEntry(entry), di->T("OK"), di->T("Cancel")));
+		} else if (action == 1 || action == 2 || action == 4) {
+			const std::string initial = action == 1 ? entry.name : action == 2 ? entry.memo : StringFromFormat("%d", index + 1);
+			System_InputBoxGetString(GetRequesterToken(), action == 1 ? ga->T("ExperimentalGameComboName", "Rename profile") :
+				action == 2 ? ga->T("ExperimentalGameComboMemo", "Edit memo") : ga->T("ExperimentalGameComboPosition", "Enter new list position (1-999)"),
+				initial, false, [p, index, action, save](std::string_view value, int) mutable {
+					if (action == 1)
+						p.entries[index].name = std::string(value);
+					else if (action == 2)
+						p.entries[index].memo = std::string(value);
+					else {
+						const int pos = ParseExperimentalSlot(value);
+						if (!pos || pos > (int)p.entries.size()) {
+							g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid list position", 5.0f);
+							return;
+						}
+						const auto moved = p.entries[index];
+						p.entries.erase(p.entries.begin() + index);
+						p.entries.insert(p.entries.begin() + pos - 1, moved);
+					}
+					save(p);
+				});
+		} else if (action == 3) {
+			p.defaultId = entry.id;
+			save(p);
+		} else if (action == 5) {
+			std::string message = entry.name + "\n" + std::string(ga->T("ExperimentalGameComboRemoveConfirm", "Remove only this game profile? Combo and save data are kept."));
+			screenManager()->push(new UI::MessagePopupScreen(ga->T("ExperimentalGameComboRemove", "Remove profile"), message, di->T("Delete"), di->T("Cancel"),
+				[p, index, entry, save](bool yes) mutable {
+					if (!yes)
+						return;
+					p.entries.erase(p.entries.begin() + index);
+					if (p.defaultId == entry.id)
+						p.defaultId = p.entries.empty() ? 0 : p.entries.front().id;
+					if (p.lastId == entry.id)
+						p.lastId = 0;
+					if (p.entries.empty())
+						p.mode = ExperimentalGameComboMode::Current;
+					save(p);
+				}));
+		}
+	});
 }
 
 void GameScreen::DrawForeground(UIContext &dc) {
