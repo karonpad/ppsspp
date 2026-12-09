@@ -51,6 +51,7 @@
 #include "Core/Util/MemStick.h"
 #include "Core/Util/PathUtil.h"
 #include "UI/FirmwareScreen.h"
+#include "UI/MiscViews.h"
 
 #include "UI/MemStickScreen.h"
 #include "UI/MainScreen.h"
