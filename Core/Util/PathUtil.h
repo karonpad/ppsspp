@@ -86,6 +86,10 @@ bool SaveExperimentalCombo(const ExperimentalCombo &combo, std::string *error);
 bool DeleteExperimentalCombo(int id, std::string *error);
 int GetExperimentalActiveCombo();
 bool ScheduleExperimentalCombo(int id, std::string *error);
+// Shared, per-disc-ID binding. Zero means use the current environment.
+bool IsExperimentalGameComboID(std::string_view gameId);
+bool ReadExperimentalGameCombo(std::string_view gameId, int *comboId);
+bool SaveExperimentalGameCombo(std::string_view gameId, int comboId, std::string *error);
 bool CreateSysDirectories();
 Path GetGameConfigFilePath(const Path &searchPath, std::string_view gameId, bool *exists);
 bool TryUpdateSavedPath(Path *path);

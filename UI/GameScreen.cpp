@@ -624,6 +624,8 @@ void GameScreen::CreateSettingsViews(UI::ViewGroup *rightColumn, bool inPopup) {
 		Choice *play = rightColumnItems->Add(new ChoiceGroup())->Add(new Choice(ga->T("Play"), ImageID("I_PLAY")));
 		play->OnClick.Add([this, vshPath](UI::EventParams &e) {
 			if (vshPath.empty()) {
+				if (!PrepareExperimentalGameCombo(screenManager(), info_->id))
+					return;
 				screenManager()->switchScreen(new EmuScreen(gamePath_));
 			} else {
 				screenManager()->switchScreen(new EmuScreen(vshPath, gamePath_, true));
@@ -631,6 +633,52 @@ void GameScreen::CreateSettingsViews(UI::ViewGroup *rightColumn, bool inPopup) {
 		});
 		// The file is being read, and maybe about to be replaced.
 		play->SetEnabled(!GamePacker::IsPacking(gamePath_));
+	}
+
+	// The binding is shared by all memory stick users. Do not edit it while a game is running.
+	if (!inGame_ && (knownFlags_ & GameInfoFlags::PARAM_SFO) &&
+		(fileTypeSupportCRC || info_->fileType == IdentifiedFileType::PSP_DISC_DIRECTORY) &&
+		IsExperimentalGameComboID(info_->id)) {
+		int assigned = 0;
+		const bool readable = ReadExperimentalGameCombo(info_->id, &assigned);
+		ExperimentalCombo combo;
+		std::string label(ga->T("ExperimentalGameCombo", "Game combo"));
+		label += ": ";
+		if (!readable) {
+			label += ga->T("ExperimentalGameComboReadError", "Could not read game combo binding");
+		} else if (!assigned) {
+			label += ga->T("ExperimentalGameComboCurrent", "Use current environment");
+		} else if (ReadExperimentalCombo(assigned, &combo)) {
+			label += StringFromFormat("%03d - %s", combo.id, combo.name.c_str());
+		} else {
+			label += StringFromFormat("%03d - ", assigned);
+			label += ga->T("ExperimentalGameComboUnavailable", "Missing combo");
+		}
+		Choice *binding = rightColumnItems->Add(new ChoiceGroup())->Add(new Choice(label));
+		binding->OnClick.Add([this](UI::EventParams &) {
+			auto ga = GetI18NCategory(I18NCat::GAME);
+			const std::string gameId = info_->id;
+			int assigned = 0;
+			ReadExperimentalGameCombo(gameId, &assigned);
+			const auto combos = ListExperimentalCombos();
+			std::vector<std::string> labels{std::string(ga->T("ExperimentalGameComboCurrent", "Use current environment"))};
+			int selected = assigned == 0 ? 0 : -1;
+			for (const auto &combo : combos) {
+				if (combo.id == assigned)
+					selected = (int)labels.size();
+				labels.push_back(StringFromFormat("%03d - %s [N:%03d / MS:%03d]", combo.id, combo.name.c_str(), combo.nand, combo.memstick));
+			}
+			screenManager()->push(new UI::ListPopupScreen(ga->T("ExperimentalGameCombo", "Game combo"), labels, selected, [this, gameId, combos](int index) {
+				if (index < 0 || index > (int)combos.size())
+					return;
+				std::string error;
+				if (!SaveExperimentalGameCombo(gameId, index == 0 ? 0 : combos[index - 1].id, &error)) {
+					g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo binding failed", error);
+					return;
+				}
+				RecreateViews();
+			}));
+		});
 	}
 
 	// Only added if something ends up in it.

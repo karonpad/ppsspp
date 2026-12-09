@@ -142,3 +142,5 @@ private:
 };
 
 void LaunchBuyGold(ScreenManager *screenManager);
+// False means boot was blocked or a confirmed environment restart is required.
+bool PrepareExperimentalGameCombo(ScreenManager *screenManager, std::string_view gameId);

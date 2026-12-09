@@ -527,6 +527,59 @@ bool ScheduleExperimentalCombo(int id, std::string *error) {
 	return PersistSelection(combo.nand, combo.memstick, combo.id, error);
 }
 
+// Only standard PSP disc IDs are accepted, never arbitrary guest paths.
+bool IsExperimentalGameComboID(std::string_view gameId) {
+	if (gameId.size() != 9)
+		return false;
+	for (size_t i = 0; i < gameId.size(); ++i) {
+		const char ch = gameId[i];
+		if (i < 4 ? (ch < 'A' || ch > 'Z') : (ch < '0' || ch > '9'))
+			return false;
+	}
+	return true;
+}
+
+static Path GameComboFile(std::string_view gameId) {
+	return ExperimentalBasePSP() / "SYSTEM" / "EXPERIMENTAL-GAME-COMBOS" / (std::string(gameId) + ".txt");
+}
+
+bool ReadExperimentalGameCombo(std::string_view gameId, int *comboId) {
+	*comboId = 0;
+	if (!IsExperimentalGameComboID(gameId) || GetExperimentalMemstickBase().empty())
+		return true;
+	const Path path = GameComboFile(gameId);
+	std::string record;
+	if (!File::ReadBinaryFileToString(path, &record))
+		return !File::Exists(path);
+	if (record.size() != 4 || record[3] != '\n')
+		return false;
+	const int id = ParseDigits(std::string_view(record).substr(0, 3));
+	if (id < 0 || id > EXPERIMENTAL_COMBO_COUNT)
+		return false;
+	*comboId = id;
+	return true;
+}
+
+bool SaveExperimentalGameCombo(std::string_view gameId, int comboId, std::string *error) {
+	if (!IsExperimentalGameComboID(gameId) || GetExperimentalMemstickBase().empty() ||
+		comboId < 0 || comboId > EXPERIMENTAL_COMBO_COUNT) {
+		*error = "Invalid game or combo ID";
+		return false;
+	}
+	ExperimentalCombo combo;
+	if (comboId != 0 && !ReadExperimentalCombo(comboId, &combo)) {
+		*error = "Combo not found";
+		return false;
+	}
+	// Keep an explicit zero rather than deleting files. The shared binding
+	// is independent of the currently selected Memory Stick's game INI.
+	if (!WriteVerifiedSlotText(GameComboFile(gameId), StringFromFormat("%03d\n", comboId))) {
+		*error = "Couldn't save game combo binding";
+		return false;
+	}
+	return true;
+}
+
 Path GetSysDirectory(PSPDirectories directoryType) {
 	const Path &memStickDirectory = g_Config.memStickDirectory;
 	const Path pspDirectory = GetPSPFolderOf(memStickDirectory);

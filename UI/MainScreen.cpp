@@ -59,6 +59,9 @@
 
 #include "Core/HLE/sceUmd.h"
 #include "Core/Util/PSARUnpack.h"
+#include "Core/Util/PathUtil.h"
+#include "Common/System/Request.h"
+#include "Common/System/OSD.h"
 
 bool MainScreen::showHomebrewTab = false;
 
@@ -67,6 +70,63 @@ static void LaunchInEmuScreen(ScreenManager *screenManager, Screen *currentScree
 		screenManager->cancelScreensAbove(currentScreen);
 	}
 	screenManager->switchScreen(emuScreen);
+}
+
+bool PrepareExperimentalGameCombo(ScreenManager *screenManager, std::string_view gameId) {
+	if (!IsExperimentalGameComboID(gameId))
+		return true;
+	auto ga = GetI18NCategory(I18NCat::GAME);
+	int id = 0;
+	if (!ReadExperimentalGameCombo(gameId, &id)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboReadError", "Could not read game combo binding"), 5.0f);
+		return false;
+	}
+	if (id == 0)
+		return true;
+	ExperimentalCombo combo;
+	if (!ReadExperimentalCombo(id, &combo)) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboMissing", "Assigned combo is missing. Change the game combo in game details."), 5.0f);
+		return false;
+	}
+	if (g_Config.nandRootDirectory == GetExperimentalNandSlotPath(combo.nand) &&
+		GetExperimentalNandSlot() == combo.nand && GetExperimentalMemstickSlot() == combo.memstick &&
+		g_Config.memStickDirectory == GetExperimentalMemstickSlotPath(combo.memstick) &&
+		File::IsDirectory(GetExperimentalMemstickSlotPath(combo.memstick)) &&
+		(combo.nand == 1 || File::IsDirectory(GetExperimentalNandSlotPath(combo.nand))))
+		return true;
+
+	if (PSP_IsInited()) {
+		g_OSD.Show(OSDType::MESSAGE_ERROR, ga->T("ExperimentalGameComboStop", "Stop emulation before switching game combo"), 5.0f);
+		return false;
+	}
+	auto di = GetI18NCategory(I18NCat::DIALOG);
+	std::string prompt = std::string(ga->T("ExperimentalGameComboRestart", "This game uses another combo. Restart to switch environments, then select the game again."));
+	prompt += "\n\n" + StringFromFormat("%03d - %s [N:%03d / MS:%03d]", combo.id, combo.name.c_str(), combo.nand, combo.memstick);
+	const std::string bindingId(gameId);
+	screenManager->push(new UI::MessagePopupScreen(ga->T("ExperimentalGameCombo", "Game combo"), prompt, di->T("Restart"), di->T("Cancel"), [bindingId, combo](bool yes) {
+		if (!yes || PSP_IsInited())
+			return;
+		int assigned = 0;
+		ExperimentalCombo latest;
+		if (!ReadExperimentalGameCombo(bindingId, &assigned) || assigned != combo.id ||
+			!ReadExperimentalCombo(assigned, &latest) || latest.nand != combo.nand || latest.memstick != combo.memstick) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo changed; select the game again", 5.0f);
+			return;
+		}
+		if (!g_Config.Save("Experimental game combo switch")) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Couldn't save current user settings", 5.0f);
+			return;
+		}
+		std::string error;
+		if (!ScheduleExperimentalCombo(assigned, &error)) {
+			g_OSD.Show(OSDType::MESSAGE_ERROR, "Game combo switch failed", error);
+			return;
+		}
+		// Do not start a game until the restarted process has loaded and
+		// verified its selected environment. The user selects it again.
+		System_RestartApp("");
+	}));
+	return false;
 }
 
 static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, const Path &path) {
@@ -127,6 +187,9 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 				LaunchInEmuScreen(screenManager, currentScreen, new EmuScreen(vshPath, path, false));
 				return;
 			}
+			waitForParamSFO();
+			if (!PrepareExperimentalGameCombo(screenManager, info->id))
+				return;
 			auto ga = GetI18NCategory(I18NCat::GAME);
 			const std::vector<std::string> choices = { std::string(ga->T("Play game")), std::string(ga->T("Watch video")) };
 			UI::ListPopupScreen *popup = new UI::ListPopupScreen(ga->T("This disc has both a game and video"), choices, -1, [=](int choice) {
@@ -163,6 +226,20 @@ static void LaunchFile(ScreenManager *screenManager, Screen *currentScreen, cons
 			}
 			break;
 		}
+		default:
+			break;
+		}
+		// Only apply bindings to game launches, not firmware updates or video-only discs.
+		switch (info->fileType) {
+		case IdentifiedFileType::PSP_ISO:
+		case IdentifiedFileType::PSP_ISO_NP:
+		case IdentifiedFileType::PSP_PBP:
+		case IdentifiedFileType::PSP_PBP_DIRECTORY:
+		case IdentifiedFileType::PSP_DISC_DIRECTORY:
+			waitForParamSFO();
+			if (!PrepareExperimentalGameCombo(screenManager, info->id))
+				return;
+			break;
 		default:
 			break;
 		}

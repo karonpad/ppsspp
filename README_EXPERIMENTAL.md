@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.6.6**（ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.7**（ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -44,6 +44,14 @@ An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, in
 手動実行には対象リポジトリへの書き込み権限が必要です。一般利用者が本リポジトリのActionsを実行する必要はありません。フォーク側のビルドは本リポジトリから独立しています。
 
 修正後のビルドは古い実行の再実行ではなく、新規の Run workflow を使用してください。
+
+## ゲーム別コンビグループ / Per-game combo binding
+
+ゲーム一覧でタイトルを長押しして詳細画面を開き、「ゲーム別コンビグループ」から登録済みコンビを選択できます。「現在の環境を使用」で指定を解除できます。
+
+通常のPSPゲームID（4英字・5数字）ごとに共通管理領域に保存し、メモステを切り替えても指定を維持します。通常のゲーム一覧・詳細画面から起動する際、指定のNAND・メモステが異なる場合は確認画面を表示し、既存の安全なコンビ切り替え処理で再起動します。再起動後はもう一度ゲームを選択してください。現在の組み合わせが一致していれば再起動しません。
+
+コンビ定義を削除した場合は起動を止め、ゲーム詳細で再指定または解除してください。番号への参照なので、コンビの再登録や変更は紐付け先にも反映されます。アプリ起動時の直接ブート、XMB内のゲーム起動、実行中のUMD交換はこの段階では対象外です。保存ファイルのコピー・削除は行いません。
 
 ## Androidストレージ一覧の互換オプション / Optional storage listing compatibility
 
