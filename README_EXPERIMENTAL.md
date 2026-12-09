@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.8.0**（ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.8.1**（ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -28,6 +28,12 @@ Androidの「設定 → システム → PSPファームウェア（XMB）」で
 新規作成は空の環境です。既存NANDやセーブのコピーは行いません。各ユーザーのNAND、メモステ、コンビ、ゲーム別起動プロファイル、上限、通常の設定・セーブ・ステートが分離されます。設定は従来どおり各メモステのSYSTEMに保存されます。ユーザー名は表示名だけで、フォルダ名は変更しません。
 
 ユーザー選択は共通の2記録ジャーナルで保存し、再起動後に読み込む設計です。作成・選択・現在の名前変更を実装し、削除・コピー・一括バックアップは未実装です。外部指定PPST、任意のISO、アプリ共通キャッシュなどは自動で分離されません。これは管理上の分離であり、悪意あるソフトに対するアクセス制御ではありません。ルート変更は001・メモステ001で行ってください。上位ユーザー切替はAndroid専用で、明示的な --memstick 起動時は無効です。
+
+## PSPユーザー上限・コンビ自動起動 / User limit and combo auto launch
+
+PSPユーザー新規作成上限は1〜999（初期値999）で全ユーザー共通です。PSP-USERS内の2記録で保持します。上限は新規作成番号の制限で、上限外の既存ユーザーは一覧に * を付けて表示し、切り替え・改名を引き続き許可します。ファイルの削除や移動は行いません。
+
+Androidでゲーム別プロファイルのコンビ切り替えを承認すると、アプリ再起動後、同じPSPユーザー・NAND・メモステ・コンビとプロファイルを確認して選択したゲームファイルを一度だけ起動します。再選択は不要です。プロセス終了時には引継ぎ情報が失われる設計です。環境不一致やファイルアクセス失敗の場合は自動起動しません。ファームウェア画面の手動コンビ切り替えは従来通りです。別メモステ内へのゲームファイルの探索・コピーは行いません。他プラットフォームは従来の再選択方式です。
 
 ## スロット上限 / Slot limits
 
@@ -59,7 +65,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「Experimental VSHについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.0は130000080（v0.7.4の130000074より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.1は130000081（v0.8.0の130000080より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 
