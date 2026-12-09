@@ -468,6 +468,9 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("RemoteDebuggerLocal", SETTING(g_Config, bRemoteDebuggerLocal), false, CfgFlag::DEFAULT)
 		.Label(I18NCat::DEVELOPER, "Use locally hosted remote debugger"),
 	ConfigSetting("RemoteTab", SETTING(g_Config, bRemoteTab), false, CfgFlag::DEFAULT),
+	ConfigSetting("ExperimentalISOShared", SETTING(g_Config, bExperimentalISOShared), true, CfgFlag::DEFAULT),
+	ConfigSetting("ExperimentalISOUser", SETTING(g_Config, bExperimentalISOUser), true, CfgFlag::DEFAULT),
+	ConfigSetting("ExperimentalISOMemstick", SETTING(g_Config, bExperimentalISOMemstick), false, CfgFlag::DEFAULT),
 	ConfigSetting("RemoteISOSharedDir", SETTING(g_Config, sRemoteISOSharedDir), "", CfgFlag::DEFAULT),
 	ConfigSetting("RemoteISOShareType", SETTING(g_Config, iRemoteISOShareType), (int)RemoteISOShareType::RECENT, CfgFlag::DEFAULT),
 	ConfigSetting("AskForExitConfirmationAfterSeconds", SETTING(g_Config, iAskForExitConfirmationAfterSeconds), 300, CfgFlag::PER_GAME)
