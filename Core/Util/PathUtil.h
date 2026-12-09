@@ -69,6 +69,19 @@ struct ExperimentalSlotLimits {
 ExperimentalSlotLimits GetExperimentalSlotLimits();
 bool SaveExperimentalSlotLimits(const ExperimentalSlotLimits &limits, std::string *error);
 int ParseExperimentalSlot(std::string_view value);
+// Top-level PSP environments. User 1 is the original storage root, unchanged.
+// The configured Android tree remains the bank; each other user has a separate root.
+constexpr int EXPERIMENTAL_USER_COUNT = 999;
+void SetExperimentalUserRoot(const Path &root);
+void LoadExperimentalUser(const Path &root);
+bool ExperimentalUsersAvailable();
+int GetExperimentalUser();
+Path GetExperimentalUserPath(int id);
+std::vector<int> ListExperimentalUsers();
+std::string GetExperimentalUserName(int id);
+bool CreateExperimentalUser(int id, std::string_view name, std::string *error);
+bool RenameExperimentalUser(int id, std::string_view name, std::string *error);
+bool ScheduleExperimentalUser(int id, std::string *error);
 Path GetExperimentalMemstickBase();
 int GetExperimentalMemstickSlot();
 Path GetExperimentalMemstickSlotPath(int slot);
