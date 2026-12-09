@@ -289,6 +289,9 @@ public:
 	bool bMemStickInserted;
 	int iMemStickSizeGB;
 	int iExperimentalMemstickCapacityMode;
+	bool bExperimentalISOShared;
+	bool bExperimentalISOUser;
+	bool bExperimentalISOMemstick;
 	bool bLoadPlugins;
 	int iAskForExitConfirmationAfterSeconds;
 	int iUIScaleFactor;  // In 8ths of powers of two.
