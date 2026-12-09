@@ -65,7 +65,10 @@ GameBrowser::GameBrowser(int token, const Path &path, BrowseFlags browseFlags, b
 	} else {
 		aliasDisplay_ = "ms:/";
 	}
-	if (System_GetPropertyBool(SYSPROP_LIMITED_FILE_BROWSING) &&
+	if (browseFlags_ & BrowseFlags::MANAGED_ISO) {
+		homePath_ = path;
+		path_.RestrictToRoot(path);
+	} else if (System_GetPropertyBool(SYSPROP_LIMITED_FILE_BROWSING) &&
 		(path.Type() == PathType::NATIVE || path.Type() == PathType::CONTENT_URI)) {
 		// Note: We don't restrict if the path is HTTPS, otherwise remote disc streaming breaks!
 		path_.RestrictToRoot(GetSysDirectory(DIRECTORY_MEMSTICK_ROOT));
@@ -92,7 +95,8 @@ void GameBrowser::FocusGame(const Path &GetPath) {
 
 void GameBrowser::SetPath(const Path &path) {
 	path_.SetPath(path);
-	g_Config.currentDirectory = path_.GetPath();
+	if (!(browseFlags_ & BrowseFlags::MANAGED_ISO))
+		g_Config.currentDirectory = path_.GetPath();
 	refreshPending_ = true;
 }
 
@@ -237,6 +241,10 @@ void GameBrowser::StorageClick(UI::EventParams &e) {
 }
 
 void GameBrowser::OnHomeClick(UI::EventParams &e) {
+	if (browseFlags_ & BrowseFlags::MANAGED_ISO) {
+		SetPath(homePath_);
+		return;
+	}
 	if (path_.GetPath().Type() == PathType::CONTENT_URI) {
 		Path rootPath = path_.GetPath().GetRootVolume();
 		if (rootPath != path_.GetPath()) {
@@ -449,7 +457,7 @@ void GameBrowser::Refresh() {
 		Choice *homeChoice = topBar->Add(new Choice(ImageID("I_HOME_ICON"), new LayoutParams(WRAP_CONTENT, 64.0f)));
 		homeChoice->SetRoundCorners(RoundCorners::All);
 		homeChoice->OnClick.Handle(this, &GameBrowser::OnHomeClick);
-		if (System_GetPropertyBool(SYSPROP_HAS_ADDITIONAL_STORAGE)) {
+		if (!(browseFlags_ & BrowseFlags::MANAGED_ISO) && System_GetPropertyBool(SYSPROP_HAS_ADDITIONAL_STORAGE)) {
 			Choice *sdCardChoice = topBar->Add(new Choice(ImageID("I_SDCARD"), new LayoutParams(WRAP_CONTENT, 64.0f)));
 			sdCardChoice->SetRoundCorners(RoundCorners::All);
 			sdCardChoice->OnClick.Handle(this, &GameBrowser::StorageClick);
@@ -475,7 +483,7 @@ void GameBrowser::Refresh() {
 			browseChoice->SetRoundCorners(RoundCorners::All);
 			browseChoice->OnClick.Handle(this, &GameBrowser::BrowseClick);
 		}
-		if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_TV) {
+		if (!(browseFlags_ & BrowseFlags::MANAGED_ISO) && System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_TV) {
 			Choice *enterPathChoice = topBar->Add(new Choice(mm->T("Enter Path"), new LayoutParams(WRAP_CONTENT, 64.0f)));
 			enterPathChoice->SetRoundCorners(RoundCorners::All);
 			enterPathChoice->OnClick.Add([=](UI::EventParams &) {
@@ -556,11 +564,12 @@ void GameBrowser::Refresh() {
 	} else if (!listingPending_) {
 		const bool umdsOnly = browseFlags_ & BrowseFlags::UMDS_ONLY;
 		std::vector<File::FileInfo> fileInfo;
-		path_.GetListing(fileInfo, umdsOnly ? "iso:cso:chd:pbp:" : "iso:cso:chd:pbp:elf:prx:ppdmp:cue:ccd:mds:bin:img:");
+		const bool managedISO = browseFlags_ & BrowseFlags::MANAGED_ISO;
+		path_.GetListing(fileInfo, managedISO ? "iso:cso:chd:" : umdsOnly ? "iso:cso:chd:pbp:" : "iso:cso:chd:pbp:elf:prx:ppdmp:cue:ccd:mds:bin:img:");
 		// PS1 discs: a .bin or .img shows up as its cue sheet or .ccd, when it has one.
 		RemoveDescribedDiscImages(&fileInfo);
 		// Drives and servers aren't games, and probing a server that's gone away can take seconds.
-		const bool probeDirs = !path_.GetPath().IsRoot() && !path_.GetPath().IsNetworkRoot();
+		const bool probeDirs = !managedISO && !path_.GetPath().IsRoot() && !path_.GetPath().IsNetworkRoot();
 		for (size_t i = 0; i < fileInfo.size(); i++) {
 			bool isGame = !fileInfo[i].isDirectory;
 			bool isSaveData = false;
@@ -615,7 +624,7 @@ void GameBrowser::Refresh() {
 		}
 
 		// Add any pinned paths before other directories.
-		auto pinnedPaths = GetPinnedPaths();
+		auto pinnedPaths = (browseFlags_ & BrowseFlags::MANAGED_ISO) ? std::vector<Path>{} : GetPinnedPaths();
 		for (const auto &pinnedPath : pinnedPaths) {
 			GameButton *pinnedDir = gameList_->Add(new GameButton(GameButtonType::Dir, pinnedPath, lastViewMode_, new UI::LinearLayoutParams(UI::FILL_PARENT, UI::FILL_PARENT)));
 			pinnedDir->OnClick.Handle(this, &GameBrowser::NavigateClick);
@@ -782,7 +791,8 @@ void GameBrowser::NavigateUp() {
 }
 
 void GameBrowser::PathChanged() {
-	g_Config.currentDirectory = path_.GetPath();
+	if (!(browseFlags_ & BrowseFlags::MANAGED_ISO))
+		g_Config.currentDirectory = path_.GetPath();
 	// Clear the search filter. This allow for smooth directory navigation using search
 	// (although there's no good way of going up...)
 	SetSearchFilter("", false);
