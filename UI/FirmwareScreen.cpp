@@ -129,6 +129,23 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 		user->Add(new TextWithImage(ImageID("I_FOLDER"), GetFriendlyPath(GetExperimentalUserPath(GetExperimentalUser()))));
 		user->Add(new HintView(sy->T("ExperimentalPSPUserHint", "Each PSP user has independent NAND, Memory Stick, combo profiles, settings and saves. Switching restarts the app.")));
 	}
+	if (ExperimentalUsersAvailable()) {
+		ChoiceGroup *isoInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalISOManagement", "ISO library management")));
+		const struct {
+			ExperimentalISOFolder kind;
+			const char *key;
+			const char *label;
+		} folders[] = {
+			{ExperimentalISOFolder::Shared, "ExperimentalISOShared", "Shared ISO"},
+			{ExperimentalISOFolder::User, "ExperimentalISOUser", "User ISO"},
+			{ExperimentalISOFolder::Memstick, "ExperimentalISOMemstick", "Memory Stick ISO"},
+		};
+		for (const auto &folder : folders) {
+			isoInfo->Add(new TextView(sy->T(folder.key, folder.label), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			isoInfo->Add(new TextWithImage(ImageID("I_FOLDER"), GetExperimentalISOPath(folder.kind).ToVisualString()));
+		}
+		isoInfo->Add(new HintView(sy->T("ExperimentalISOHint", "These folders are independent. Enabled libraries appear as separate tabs in the main menu. Files are not moved or copied.")));
+	}
 	const auto limits = GetExperimentalSlotLimits();
 	ChoiceGroup *slotInfo = list->Add(new ChoiceGroup(sy->T("ExperimentalNandSlots", "NAND slots")));
 	slotInfo->Add(new TextView(StringFromFormat("%03d / %03d - %s", GetExperimentalNandSlot(), limits.nand, GetExperimentalSlotName(ExperimentalSlotKind::Nand, GetExperimentalNandSlot()).c_str()), ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
@@ -347,6 +364,45 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 				}
 				RecreateViews();
 			});
+		});
+	}
+
+	if (ExperimentalUsersAvailable()) {
+		ChoiceGroup *isoGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalISOManagement", "ISO library management")));
+		const struct {
+			const char *key;
+			const char *label;
+			bool *enabled;
+		} isoOptions[] = {
+			{"ExperimentalISOShowShared", "Show shared ISO tab", &g_Config.bExperimentalISOShared},
+			{"ExperimentalISOShowUser", "Show user ISO tab", &g_Config.bExperimentalISOUser},
+			{"ExperimentalISOShowMemstick", "Show Memory Stick ISO tab", &g_Config.bExperimentalISOMemstick},
+		};
+		for (const auto &option : isoOptions) {
+			bool *enabled = option.enabled;
+			Choice *choice = isoGroup->Add(new Choice(std::string(sy->T(option.key, option.label)) + ": " +
+				std::string(*enabled ? sy->T("ExperimentalISOOn", "On") : sy->T("ExperimentalISOOff", "Off"))));
+			choice->SetEnabled(!restartPending_ && !gameRunning && !scanning);
+			choice->OnClick.Add([this, enabled](UI::EventParams &) {
+				if (restartPending_ || PSP_IsInited() || scan_)
+					return;
+				*enabled = !*enabled;
+				if (!g_Config.Save("Experimental ISO library visibility")) {
+					*enabled = !*enabled;
+					g_OSD.Show(OSDType::MESSAGE_ERROR, GetI18NCategory(I18NCat::SYSTEM)->T("ExperimentalISOSaveFailed", "Could not save ISO library settings"), 4.0f);
+				}
+				screenManager()->RecreateAllViews();
+			});
+		}
+		addSlotAction(isoGroup, sy->T("ExperimentalISOCreateFolders", "Create missing ISO folders"), [this]() {
+			if (restartPending_ || PSP_IsInited() || scan_)
+				return;
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			if (EnsureExperimentalISOFolders())
+				g_OSD.Show(OSDType::MESSAGE_SUCCESS, sy->T("ExperimentalISOReady", "ISO folders are ready"), 4.0f);
+			else
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalISOFolderFailed", "Some ISO folders could not be created. Check storage access."), 5.0f);
+			screenManager()->RecreateAllViews();
 		});
 	}
 
