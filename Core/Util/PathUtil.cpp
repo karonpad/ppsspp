@@ -159,6 +159,207 @@ static bool WriteVerifiedSlotText(const Path &path, std::string_view value) {
 		File::ReadBinaryFileToString(path, &readBack) && readBack == value;
 }
 
+// The user bank is deliberately independent of the active user's slot bank.
+// Only NativeInit applies the selection, after resolving the host storage tree.
+static Path experimentalUserRoot;
+static int experimentalUser = 1;
+
+void SetExperimentalUserRoot(const Path &root) {
+	experimentalUserRoot = root;
+	experimentalUser = 1;
+}
+
+bool ExperimentalUsersAvailable() {
+	return !experimentalUserRoot.empty();
+}
+
+int GetExperimentalUser() {
+	return experimentalUser;
+}
+
+static Path UserBank() {
+	return experimentalUserRoot / "PSP-USERS";
+}
+
+Path GetExperimentalUserPath(int id) {
+	if (experimentalUserRoot.empty() || id < 1 || id > EXPERIMENTAL_USER_COUNT)
+		return Path();
+	if (id == 1)
+		return experimentalUserRoot;
+	return UserBank() / StringFromFormat("PSP-%03d", id);
+}
+
+static Path UserNamePath(int id) {
+	return UserBank() / StringFromFormat("user-%03d.name.txt", id);
+}
+
+static bool UserExists(int id) {
+	if (!ExperimentalUsersAvailable() || id < 1 || id > EXPERIMENTAL_USER_COUNT)
+		return false;
+	const Path root = GetExperimentalUserPath(id);
+	if (id == 1)
+		return File::IsDirectory(root);
+	std::string marker;
+	return File::IsDirectory(root) &&
+		File::ReadBinaryFileToString(root / "experimental-user.txt", &marker) &&
+		marker == StringFromFormat("PSPU1:%03d\n", id) &&
+		File::IsDirectory(GetPSPFolderOf(root) / "SYSTEM");
+}
+
+static bool ValidUserName(std::string_view name) {
+	if (name.empty() || name.size() > 180)
+		return false;
+	for (unsigned char c : name)
+		if (c < 32 || c == 127)
+			return false;
+	return true;
+}
+
+std::vector<int> ListExperimentalUsers() {
+	std::vector<int> users;
+	if (!ExperimentalUsersAvailable())
+		return users;
+	users.push_back(1);
+	std::vector<File::FileInfo> listing;
+	if (File::GetFilesInDir(UserBank(), &listing)) {
+		for (const auto &entry : listing) {
+			if (!entry.isDirectory || entry.name.size() != 7 || entry.name.compare(0, 4, "PSP-") != 0)
+				continue;
+			const int id = ParseExperimentalSlot(std::string_view(entry.name).substr(4));
+			if (id > 1 && UserExists(id))
+				users.push_back(id);
+		}
+	}
+	std::sort(users.begin(), users.end());
+	users.erase(std::unique(users.begin(), users.end()), users.end());
+	return users;
+}
+
+std::string GetExperimentalUserName(int id) {
+	std::string name;
+	if (ExperimentalUsersAvailable() && id >= 1 && id <= EXPERIMENTAL_USER_COUNT &&
+		File::ReadBinaryFileToString(UserNamePath(id), &name) && ValidUserName(name))
+		return name;
+	return id == 1 ? "PSP" : StringFromFormat("PSP-%03d", id);
+}
+
+bool RenameExperimentalUser(int id, std::string_view name, std::string *error) {
+	if (!UserExists(id) || !ValidUserName(name)) {
+		*error = "Invalid user or name (1-180 UTF-8 bytes)";
+		return false;
+	}
+	if (!WriteVerifiedSlotText(UserNamePath(id), name)) {
+		*error = "Couldn't write user name";
+		return false;
+	}
+	return true;
+}
+
+bool CreateExperimentalUser(int id, std::string_view name, std::string *error) {
+	if (!ExperimentalUsersAvailable() || id < 2 || id > EXPERIMENTAL_USER_COUNT || !ValidUserName(name)) {
+		*error = "Invalid new user or name (002-999, 1-180 UTF-8 bytes)";
+		return false;
+	}
+	const Path root = GetExperimentalUserPath(id);
+	// Never adopt or overwrite an unrelated / incomplete directory.
+	if (File::Exists(root)) {
+		*error = "User folder already exists; choose another number";
+		return false;
+	}
+	const Path system = GetPSPFolderOf(root) / "SYSTEM";
+	if (!File::CreateFullPath(system) || !File::IsDirectoryWritable(system) ||
+		!WriteVerifiedSlotText(UserNamePath(id), name) ||
+		!WriteVerifiedSlotText(root / "experimental-user.txt", StringFromFormat("PSPU1:%03d\n", id))) {
+		*error = "Couldn't create user; any partial folder was left intact";
+		return false;
+	}
+	return UserExists(id);
+}
+
+// Two alternating records preserve the previous selection on a failed write.
+// The record has strict length/digit validation and a read-back check on write.
+struct ExperimentalUserSelection {
+	int generation = 0;
+	int id = 1;
+};
+static Path UserSelectionPath(int index) {
+	return UserBank() / StringFromFormat("active-%d.txt", index);
+}
+static std::string EncodeUserSelection(const ExperimentalUserSelection &s) {
+	return StringFromFormat("PU1:%09d:%03d\n", s.generation, s.id);
+}
+static bool ReadUserSelection(int index, ExperimentalUserSelection *s) {
+	std::string data;
+	if (!File::ReadBinaryFileToString(UserSelectionPath(index), &data) ||
+		data.size() != 18 || data.compare(0, 4, "PU1:") != 0)
+		return false;
+	int generation = 0;
+	for (size_t i = 4; i < 13; ++i) {
+		if (data[i] < '0' || data[i] > '9')
+			return false;
+		generation = generation * 10 + data[i] - '0';
+	}
+	ExperimentalUserSelection candidate;
+	candidate.generation = generation;
+	candidate.id = ParseExperimentalSlot(std::string_view(data).substr(14, 3));
+	if (generation <= 0 || !candidate.id || EncodeUserSelection(candidate) != data)
+		return false;
+	*s = candidate;
+	return true;
+}
+static int LatestUserSelection(ExperimentalUserSelection *selection, bool requireExistingUser) {
+	int latest = -1;
+	*selection = {};
+	for (int i = 0; i < 2; ++i) {
+		ExperimentalUserSelection candidate;
+		if (ReadUserSelection(i, &candidate) && candidate.generation > selection->generation &&
+			(!requireExistingUser || UserExists(candidate.id))) {
+			*selection = candidate;
+			latest = i;
+		}
+	}
+	return latest;
+}
+void LoadExperimentalUser(const Path &root) {
+	SetExperimentalUserRoot(root);
+	if (!ExperimentalUsersAvailable())
+		return;
+	ExperimentalUserSelection selection;
+	if (LatestUserSelection(&selection, true) >= 0) {
+		experimentalUser = selection.id;
+		g_Config.memStickDirectory = GetExperimentalUserPath(selection.id);
+	}
+}
+bool ScheduleExperimentalUser(int id, std::string *error) {
+	if (!UserExists(id)) {
+		*error = "User does not exist or its storage cannot be read";
+		return false;
+	}
+	const Path system = GetPSPFolderOf(GetExperimentalUserPath(id)) / "SYSTEM";
+	if (!File::CreateFullPath(system) || !File::IsDirectoryWritable(system)) {
+		*error = "Target user storage is not writable";
+		return false;
+	}
+	ExperimentalUserSelection latest, usable;
+	const int newest = LatestUserSelection(&latest, false);
+	const int previous = LatestUserSelection(&usable, true);
+	if (latest.generation >= 999999999 ||
+		(newest < 0 && (File::Exists(UserSelectionPath(0)) || File::Exists(UserSelectionPath(1))))) {
+		*error = "User selection records could not be safely updated";
+		return false;
+	}
+	ExperimentalUserSelection next;
+	next.generation = latest.generation + 1;
+	next.id = id;
+	// Preserve the last usable record even if the newest points at a missing user.
+	if (!WriteVerifiedSlotText(UserSelectionPath(previous == 0 ? 1 : 0), EncodeUserSelection(next))) {
+		*error = "Couldn't save user selection";
+		return false;
+	}
+	// Do not change the live config or paths. The old user's shutdown still saves there.
+	return true;
+}
+
 // Two alternating selection records. Keep the previous complete record intact
 // until the new pair has been written and read back, even on SAF without rename.
 struct SlotSelection {
