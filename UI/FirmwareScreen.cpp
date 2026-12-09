@@ -459,12 +459,13 @@ void FirmwareScreen::ChoosePSPUser() {
 		return;
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
 	const auto users = ListExperimentalUsers();
+	const int userLimit = GetExperimentalUserLimit();
 	std::vector<std::string> labels;
 	int selected = -1;
 	for (int id : users) {
 		if (id == GetExperimentalUser())
 			selected = (int)labels.size();
-		labels.push_back(StringFromFormat("%03d - %s%s", id, GetExperimentalUserName(id).c_str(), id > GetExperimentalUserLimit() ? " *" : ""));
+		labels.push_back(StringFromFormat("%03d - %s%s", id, GetExperimentalUserName(id).c_str(), id > userLimit ? " *" : ""));
 	}
 	screenManager()->push(new UI::ListPopupScreen(sy->T("ExperimentalPSPUserChoose", "Switch PSP user (restart)"), labels, selected, [this, users](int index) {
 		if (index >= 0 && index < (int)users.size())
