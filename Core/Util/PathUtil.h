@@ -79,6 +79,10 @@ int GetExperimentalUser();
 int GetExperimentalUserLimit();
 bool SaveExperimentalUserLimit(int limit, std::string *error);
 Path GetExperimentalUserPath(int id);
+// ISO paths are distinct even when the first Memory Stick is the user root.
+enum class ExperimentalISOFolder { Shared, User, Memstick };
+Path GetExperimentalISOPath(ExperimentalISOFolder folder);
+bool EnsureExperimentalISOFolders();
 std::vector<int> ListExperimentalUsers();
 std::string GetExperimentalUserName(int id);
 bool CreateExperimentalUser(int id, std::string_view name, std::string *error);
