@@ -227,7 +227,9 @@ int GetExperimentalUserLimit() {
 	if (!ExperimentalUsersAvailable())
 		return EXPERIMENTAL_USER_COUNT;
 	int generation, limit;
-	LatestUserLimit(&generation, &limit);
+	// If existing limit records are both unreadable, fail closed for new users.
+	if (LatestUserLimit(&generation, &limit) < 0 && (File::Exists(UserLimitPath(0)) || File::Exists(UserLimitPath(1))))
+		return 1;
 	return limit;
 }
 bool SaveExperimentalUserLimit(int limit, std::string *error) {
