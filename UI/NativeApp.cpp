@@ -929,6 +929,23 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		}
 	}
 
+#if PPSSPP_PLATFORM(ANDROID)
+	// Consume even on failure, so a later restart cannot accidentally replay this launch.
+	std::string experimentalBootError;
+	const Path experimentalBoot = TakeExperimentalGameBoot(&experimentalBootError);
+	if (!experimentalBoot.empty() && cmdLineOptions.bootFilenames.empty() &&
+		!cmdLineOptions.bootVSH.value_or(false) && !cmdLineOptions.startScreen.has_value() &&
+		!cmdLineOptions.memStick.has_value() && !cmdLineOptions.stateToLoad.has_value()) {
+		std::unique_ptr<FileLoader> loader(ConstructFileLoader(experimentalBoot));
+		if (loader && loader->Exists()) {
+			boot_filename = experimentalBoot;
+			skipLogo = true;
+		} else {
+			experimentalBootError = "Selected game file is no longer accessible";
+		}
+	}
+#endif
+
 	if (cmdLineOptions.log.has_value() && !cmdLineOptions.log.value().empty()) {
 		// Start logging immediately.
 		g_logManager.EnableOutput(LogOutput::File);
@@ -1072,6 +1089,12 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	}
 
 	g_screenManager->SetBackgroundOverlayScreens(new BackgroundScreen(), new OSDOverlayScreen());
+#if PPSSPP_PLATFORM(ANDROID)
+	if (!experimentalBootError.empty()) {
+		WARN_LOG(Log::System, "Experimental automatic boot skipped: %s", experimentalBootError.c_str());
+		g_OSD.Show(OSDType::MESSAGE_ERROR, GetI18NCategory(I18NCat::GAME)->T("ExperimentalGameComboAutoFailed", "Automatic game launch skipped"), experimentalBootError);
+	}
+#endif
 
 	// Easy testing
 	// screenManager->push(new GPUDriverTestScreen());
