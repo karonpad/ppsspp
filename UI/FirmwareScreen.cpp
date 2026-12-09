@@ -567,63 +567,75 @@ void FirmwareScreen::EditCombo(bool renameOnly) {
 	if (restartPending_ || PSP_IsInited() || scan_)
 		return;
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
-	auto di = GetI18NCategory(I18NCat::DIALOG);
-	ExperimentalCombo active;
-	std::string initial = "001 ";
-	if (renameOnly && ReadExperimentalCombo(GetExperimentalActiveCombo(), &active))
-		initial = StringFromFormat("%03d %s", active.id, active.name.c_str());
+	const int limit = GetExperimentalSlotLimits().combo;
+	int initialId = GetExperimentalActiveCombo();
 	if (!renameOnly) {
-		const auto combos = ListExperimentalCombos();
-		int freeId = 1;
-		for (const auto &combo : combos) {
-			if (combo.id == freeId)
-				++freeId;
-			else if (combo.id > freeId)
+		initialId = 1;
+		for (const auto &combo : ListExperimentalCombos()) {
+			if (combo.id == initialId)
+				++initialId;
+			else if (combo.id > initialId)
 				break;
 		}
-		initial = StringFromFormat("%03d ", freeId <= GetExperimentalSlotLimits().combo ? freeId : 1);
+		if (initialId > limit) {
+			g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalComboFull", "No free combo numbers within the limit. Select an existing combo to replace, or increase the limit."), 5.0f);
+			initialId = 1;
+		}
 	}
-	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalComboInput", "Enter number and name (e.g. 001 My PSP)"), initial, false,
-		[this, renameOnly](std::string_view value, int) {
-		if (restartPending_ || PSP_IsInited() || scan_)
-			return;
-		const size_t space = value.find(' ');
-		const int id = space == std::string_view::npos ? 0 : ParseExperimentalSlot(value.substr(0, space));
-		if (!id || space + 1 >= value.size()) {
-			g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid combo number or name", 4.0f);
-			return;
-		}
-		ExperimentalCombo combo;
-		const bool exists = ReadExperimentalCombo(id, &combo);
-		if (renameOnly && !exists) {
-			g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo not found", 4.0f);
-			return;
-		}
-		combo.id = id;
-		if (!renameOnly) {
-			combo.nand = GetExperimentalNandSlot();
-			combo.memstick = GetExperimentalMemstickSlot();
-		}
-		combo.name = std::string(value.substr(space + 1));
-		auto save = [this, combo]() {
+	System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalComboNumber", "Combo number (001-999)"),
+		StringFromFormat("%03d", initialId > 0 ? initialId : 1), false, [this, renameOnly](std::string_view value, int) {
 			if (restartPending_ || PSP_IsInited() || scan_)
 				return;
-			std::string error;
-			if (!SaveExperimentalCombo(combo, &error))
-				g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo save failed", error);
-			else
-				RecreateViews();
-		};
-		if (exists && !renameOnly) {
 			auto sy = GetI18NCategory(I18NCat::SYSTEM);
-			auto di = GetI18NCategory(I18NCat::DIALOG);
-			screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalCombos", "Combo profiles"),
-				sy->T("ExperimentalReplaceCombo", "Replace this combo's saved pair? Slot data will not be changed."),
-				di->T("OK"), di->T("Cancel"), [save](bool yes) { if (yes) save(); }));
-		} else {
-			save();
-		}
-	});
+			const int id = ParseExperimentalSlot(value);
+			if (!id) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalComboInvalidNumber", "Enter a number from 1 to 999"), 4.0f);
+				return;
+			}
+			ExperimentalCombo combo;
+			const bool exists = ReadExperimentalCombo(id, &combo);
+			if (renameOnly && !exists) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalComboNotFound", "Combo not found"), 4.0f);
+				return;
+			}
+			if (!exists && id > GetExperimentalSlotLimits().combo) {
+				g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalComboOverLimit", "New combo exceeds the configured limit. Increase the limit first."), 5.0f);
+				return;
+			}
+			combo.id = id;
+			if (!renameOnly) {
+				combo.nand = GetExperimentalNandSlot();
+				combo.memstick = GetExperimentalMemstickSlot();
+			}
+			System_InputBoxGetString(GetRequesterToken(), sy->T("ExperimentalComboNameInput", "Combo name"), combo.name, false,
+				[this, combo, exists, renameOnly](std::string_view name, int) mutable {
+					if (restartPending_ || PSP_IsInited() || scan_)
+						return;
+					auto sy = GetI18NCategory(I18NCat::SYSTEM);
+					auto di = GetI18NCategory(I18NCat::DIALOG);
+					combo.name = std::string(name);
+					if (name.empty() || name.size() > 180 || name.find_first_of("\r\n") != std::string_view::npos) {
+						g_OSD.Show(OSDType::MESSAGE_ERROR, sy->T("ExperimentalComboInvalidName", "Invalid combo name (1-180 UTF-8 bytes)"), 4.0f);
+						return;
+					}
+					auto save = [this, combo]() {
+						if (restartPending_ || PSP_IsInited() || scan_)
+							return;
+						std::string error;
+						if (!SaveExperimentalCombo(combo, &error))
+							g_OSD.Show(OSDType::MESSAGE_ERROR, "Combo save failed", error);
+						else
+							RecreateViews();
+					};
+					if (exists && !renameOnly) {
+						screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalCombos", "Combo profiles"),
+							sy->T("ExperimentalReplaceCombo", "Replace this combo's saved pair? Slot data will not be changed."),
+							di->T("OK"), di->T("Cancel"), [save](bool yes) { if (yes) save(); }));
+					} else {
+						save();
+					}
+				});
+		});
 }
 
 void FirmwareScreen::RemoveCombo() {
