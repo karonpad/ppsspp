@@ -251,6 +251,36 @@ bool SaveExperimentalUserLimit(int limit, std::string *error) {
 	return true;
 }
 
+Path GetExperimentalISOPath(ExperimentalISOFolder folder) {
+	if (!ExperimentalUsersAvailable() || g_Config.memStickDirectory.empty())
+		return Path();
+	switch (folder) {
+	case ExperimentalISOFolder::Shared:
+		return experimentalUserRoot / "ISO-SHARED";
+	case ExperimentalISOFolder::User:
+		return GetExperimentalUserPath(GetExperimentalUser()) / "ISO-USER";
+	case ExperimentalISOFolder::Memstick:
+		return g_Config.memStickDirectory / "ISO";
+	}
+	return Path();
+}
+
+bool EnsureExperimentalISOFolders() {
+	// This is also called during startup; do not use a stale root before slots are loaded.
+	if (!ExperimentalUsersAvailable() || GetExperimentalUserPath(GetExperimentalUser()) != GetExperimentalMemstickBase() ||
+		g_Config.memStickDirectory != GetExperimentalMemstickSlotPath(GetExperimentalMemstickSlot()))
+		return false;
+	bool success = true;
+	for (auto kind : {ExperimentalISOFolder::Shared, ExperimentalISOFolder::User, ExperimentalISOFolder::Memstick}) {
+		const Path path = GetExperimentalISOPath(kind);
+		if (path.empty() || (!File::IsDirectory(path) && (!File::CreateFullPath(path) || !File::IsDirectory(path)))) {
+			WARN_LOG(Log::IO, "Could not create managed ISO folder: %s", path.c_str());
+			success = false;
+		}
+	}
+	return success;
+}
+
 static Path UserNamePath(int id) {
 	return UserBank() / StringFromFormat("user-%03d.name.txt", id);
 }
@@ -339,7 +369,14 @@ bool CreateExperimentalUser(int id, std::string_view name, std::string *error) {
 		*error = "Couldn't create user; any partial folder was left intact";
 		return false;
 	}
-	return UserExists(id);
+	if (!UserExists(id)) {
+		*error = "New user could not be verified";
+		return false;
+	}
+	// These are convenience directories, not a condition of a valid PSP environment.
+	File::CreateFullPath(root / "ISO-USER");
+	File::CreateFullPath(root / "ISO");
+	return true;
 }
 
 // Two alternating records preserve the previous selection on a failed write.
@@ -1271,6 +1308,8 @@ bool CreateSysDirectories() {
 			File::CreateEmptyFile(path / ".nomedia");
 		}
 	}
+	if (ExperimentalUsersAvailable())
+		EnsureExperimentalISOFolders();
 	return true;
 }
 
