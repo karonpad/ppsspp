@@ -29,6 +29,7 @@ enum class BrowseFlags {
 	HOMEBREW_STORE = 16,
 	UPLOAD_BUTTON = 32,
 	UMDS_ONLY = 64,  // Only what can go in the UMD drive (see UmdMount).
+	MANAGED_ISO = 128,  // Fixed library root, no global browsing/pinning or directory preference updates.
 	STANDARD = 1 | 2 | 4 | 8 | 32,
 };
 ENUM_CLASS_BITOPS(BrowseFlags);
