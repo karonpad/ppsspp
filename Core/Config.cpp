@@ -2003,6 +2003,38 @@ bool Config::ShouldSaveSetting(const void *ptr) const {
 	return std::find(settingsNotToSave_.begin(), settingsNotToSave_.end(), ptr) == settingsNotToSave_.end();
 }
 
+bool Config::ForceBoolSetting(std::string_view iniKey, bool value) {
+	bool found = false;
+	for (const auto &[ptr, ref] : getPtrLUT()) {
+		if (ref.setting->GetType() != ConfigSetting::Type::TYPE_BOOL || !equals(ref.setting->IniKey(), iniKey)) {
+			continue;
+		}
+		bool *setting = (bool *)ptr;
+		*setting = value;
+		DoNotSaveSetting(setting);
+		// PostLoadCleanup() puts it back after a game-specific config is loaded or unloaded.
+		forcedBools_.emplace_back(setting, value);
+		found = true;
+	}
+	return found;
+}
+
+void Config::ForceDefaultTouchLayout() {
+	forceDefaultTouchLayout_ = true;
+	touchControlsLandscape.ResetLayout();
+	touchControlsPortrait.ResetLayout();
+	// InitPadLayout() fills in positions for the screen, which mustn't be saved either.
+	const TouchControlConfig *blocks[] = { &touchControlsLandscape, &touchControlsPortrait };
+	for (const auto &[ptr, ref] : getPtrLUT()) {
+		for (const TouchControlConfig *block : blocks) {
+			const char *start = (const char *)block;
+			if ((const char *)ptr >= start && (const char *)ptr < start + sizeof(TouchControlConfig)) {
+				DoNotSaveSetting((void *)ptr);
+			}
+		}
+	}
+}
+
 // If we're in game specific mode, we need to:
 // * Save the game-specific settings to the game-specific ini file.
 // * Then, save the NON-game-specific settings ONLY to the regular ini file!
@@ -2138,6 +2170,14 @@ bool Config::Save(const char *saveReason) {
 
 // A lot more cleanup tasks should be moved into here, and some of these are severely outdated.
 void Config::PostLoadCleanup() {
+	for (const auto &[setting, value] : forcedBools_) {
+		*setting = value;
+	}
+	if (forceDefaultTouchLayout_) {
+		touchControlsLandscape.ResetLayout();
+		touchControlsPortrait.ResetLayout();
+	}
+
 	// JIT_IR is the same core as JIT now that every native JIT is IR-based, and the settings no
 	// longer offer it.
 	if (iCpuCore == (int)CPUCore::JIT_IR) {
@@ -2415,6 +2455,10 @@ bool Config::CreateGameConfig(std::string_view gameId) {
 	if (gameId.empty()) {
 		return false;
 	}
+	if (!bSaveSettings) {
+		INFO_LOG(Log::Config, "Not creating the game config for %.*s - saving is off", STR_VIEW(gameId));
+		return false;
+	}
 	bool exists;
 	Path fullIniFilePath = GetGameConfigFilePath(searchPath_, gameId, &exists);
 
@@ -2428,6 +2472,10 @@ bool Config::CreateGameConfig(std::string_view gameId) {
 }
 
 bool Config::DeleteGameConfig(std::string_view gameId) {
+	if (!bSaveSettings) {
+		INFO_LOG(Log::Config, "Not deleting the game config for %.*s - saving is off", STR_VIEW(gameId));
+		return false;
+	}
 	bool exists = false;
 	Path fullIniFilePath = GetGameConfigFilePath(searchPath_, gameId, &exists);
 
@@ -2449,6 +2497,11 @@ bool Config::SaveGameConfig(const std::string &gameId, std::string_view titleFor
 	if (gameId_.empty()) {
 		INFO_LOG(Log::G3D, "Switching to game-specific mode for saving config: %s", gameId.c_str());
 		gameId_ = gameId;
+	}
+
+	if (!bSaveSettings) {
+		INFO_LOG(Log::Config, "Not saving the game config for %s - saving is off", gameId.c_str());
+		return true;
 	}
 
 	bool exists;
