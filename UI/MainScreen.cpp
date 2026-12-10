@@ -1158,6 +1158,38 @@ void UmdReplaceScreen::CreateContentViews(UI::ViewGroup *parent) {
 
 	tabAllGames->OnHoldChoice.Handle(this, &UmdReplaceScreen::OnGameSelected);
 
+	// Use the same managed roots and visibility settings as the main menu.
+	// Do not launch a new game or switch combos here: this only mounts a disc
+	// in the currently running PSP environment.
+	if (ExperimentalUsersAvailable()) {
+		const struct {
+			ExperimentalISOFolder kind;
+			const char *title;
+			bool enabled;
+		} libraries[] = {
+			{ExperimentalISOFolder::Shared, "Shared ISO", g_Config.bExperimentalISOShared},
+			{ExperimentalISOFolder::User, "User ISO", g_Config.bExperimentalISOUser},
+			{ExperimentalISOFolder::Memstick, "Memory Stick ISO", g_Config.bExperimentalISOMemstick},
+		};
+		for (const auto &library : libraries) {
+			const Path root = GetExperimentalISOPath(library.kind);
+			if (!library.enabled || root.empty() || !File::IsDirectory(root))
+				continue;
+			LinearLayout *container = new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, FILL_PARENT));
+			SearchBar *search = container->Add(new SearchBar(new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+			ScrollView *scroll = container->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+			scroll->SetTag(library.title);
+			GameBrowser *browser = new GameBrowser(GetRequesterToken(), root,
+				BrowseFlags::NAVIGATE | BrowseFlags::MANAGED_ISO | BrowseFlags::UMDS_ONLY,
+				portrait, &g_Config.iGameBrowserView2, screenManager(), "", "", new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT));
+			browser->SetSearchBar(search);
+			scroll->Add(browser);
+			tabs->AddTab(mm->T(library.title), ImageID::invalid(), container);
+			browser->OnChoice.Handle(this, &UmdReplaceScreen::OnGameSelected);
+			browser->OnHoldChoice.Handle(this, &UmdReplaceScreen::OnGameSelected);
+		}
+	}
+
 	if (g_recentFiles.HasAny()) {
 		tabs->SetCurrentTab(0, true);
 	} else if (g_Config.iMaxRecent > 0) {
