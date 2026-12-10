@@ -1,13 +1,17 @@
-# PPSSPP Experimental VSH
+# PPSSPP Extend
 
 PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想ストレージ環境の実験・検証を行う非公式派生プロジェクトです。
 
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
-- 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.8.3**（ビルド・実機検証中 / testing pending）
+- 開発ブランチ / Development branch: `experimental-vsh-2.0`
+- 独自機能のバージョン / Experimental revision: **v0.8.4**（本家2.0統合、ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
+
+## 本家2.0との統合 / Upstream 2.0 integration
+
+本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は独立アプリID org.ppsspp.extend のため別アプリとしてインストールされます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。2.0統合後のビルドと動作は未検証です。
 
 ## 主な独自機能 / Features
 
@@ -19,7 +23,7 @@ An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, in
 | Combo profiles | NANDとメモステの組み合わせを最大999件登録 |
 | Save states | 1ゲーム・1メモステあたり最大999枠、10件単位のページ、番号ジャンプ、保存済み一覧、最新・空きスロットへの移動 |
 | Virtual Memory Stick | 1〜16,384 GiB（16 TiB）の仮想容量設定、XMB容量報告の拡張 |
-| Android coexistence | Normal系APKは独立したアプリID `org.ppsspp.experimentalvsh` を使用 |
+| Android coexistence | Normal系APKは独立したアプリID `org.ppsspp.extend` を使用 |
 
 ## PSP環境ユーザー管理 / PSP environment users
 
@@ -79,19 +83,19 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 ## 独自About・バージョン管理 / Build identity
 
-メインメニューの「Experimental VSHについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
+メインメニューの「PPSSPP Extendについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.3は130000083（v0.8.2の130000082より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.4は130000084（v0.8.3の130000083より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 
 ## Build (Android)
 
-一般の利用者は本リポジトリを自身のGitHubアカウントへフォークし、`experimental-vsh` ブランチを取得してください。フォーク時に既定ブランチだけをコピーする設定は解除してください。
+一般の利用者は本リポジトリを自身のGitHubアカウントへフォークし、`experimental-vsh-2.0` ブランチを取得してください。フォーク時に既定ブランチだけをコピーする設定は解除してください。
 
 1. 自分のフォークで GitHub Actions を有効化。
 2. **Manual Generate Android APK** ワークフローの **Run workflow** を選択。
-3. Branch: `experimental-vsh`
+3. Branch: `experimental-vsh-2.0`
 4. Build Variant: `NormalDebug`
 5. ビルド成功後、実行履歴の Artifacts からAPKを取得。
 
@@ -115,7 +119,7 @@ Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt
 
 v0.6.6のNormalDebug APKのみ、Android 11以降で「すべてのファイルへのアクセス」をユーザーが任意で許可できます。通常は許可不要で、従来のSAFを使用します。一覧取得が0件になる端末での検証用です。
 
-1. APKを上書きインストールし、Android設定の「特別なアプリアクセス」→「すべてのファイルへのアクセス」から PPSSPP Experimental VSH を選び、必要な場合のみ許可。
+1. ExtendのAPKをインストールし、Android設定の「特別なアプリアクセス」→「すべてのファイルへのアクセス」から PPSSPP Extend を選び、必要な場合のみ許可。
 2. アプリを完全終了して再起動し、セーブデータ・FWを再検索。
 3. 診断表示の `full=on treeGrant=yes` と `A3full` の件数を確認。
 

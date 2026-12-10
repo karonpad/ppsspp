@@ -1,4 +1,4 @@
-# PPSSPP Experimental VSH
+# PPSSPP Extend
 
 **非公式の実験的派生版 / Unofficial experimental fork of PPSSPP**
 
@@ -9,7 +9,7 @@ Experimental firmware testing, independent NAND and Memory Stick profiles, exten
 - [独自機能・APKビルド方法 / Experimental features & build instructions](README_EXPERIMENTAL.md)
 - [独自更新履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 
-Development branch: `experimental-vsh`. Experimental features are not guaranteed to build or work on every device or firmware version.
+Development branch: `experimental-vsh-2.0` (official upstream v2.0). Legacy v0.8.3 remains on `experimental-vsh`. Experimental features are not guaranteed to build or work on every device or firmware version.
 
 Based on [PPSSPP](https://github.com/hrydgard/ppsspp). See [LICENSE.TXT](LICENSE.TXT). The original upstream README follows unchanged.
 

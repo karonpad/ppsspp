@@ -594,7 +594,7 @@ private:
 #endif
 
 std::string_view ExperimentalAboutScreen::GetTitle() const {
-	return GetI18NCategory(I18NCat::MAINMENU)->T("ExperimentalAbout", "About Experimental VSH");
+	return GetI18NCategory(I18NCat::MAINMENU)->T("ExperimentalAbout", "About PPSSPP Extend");
 }
 
 void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
@@ -602,12 +602,12 @@ void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
 	auto mm = GetI18NCategory(I18NCat::MAINMENU);
 	ChoiceGroupList *groups = parent->Add(new ChoiceGroupList());
 	ChoiceGroup *heading = groups->Add(new ChoiceGroup());
-	heading->Add(new TextView("PPSSPP Experimental VSH", ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
+	heading->Add(new TextView("PPSSPP Extend", ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
 	heading->Add(new TextView("v" EXPERIMENTAL_REVISION, ALIGN_LEFT | FLAG_WRAP_TEXT, false))->SetBig(true);
 	heading->Add(new TextView(mm->T("ExperimentalAboutUnofficial", "Unofficial experimental fork"), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 
 	ChoiceGroup *info = groups->Add(new ChoiceGroup());
-	std::string report = "PPSSPP Experimental VSH\n";
+	std::string report = "PPSSPP Extend\n";
 	const auto add = [&](std::string_view label, std::string_view value) {
 		std::string line(label);
 		line += ": ";
@@ -635,10 +635,10 @@ void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
 			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp");
 		});
 		links->Add(new Choice(mm->T("ExperimentalAboutChangelog", "Experimental changelog"), ImageID("I_LINK_OUT")))->OnClick.Add([](UI::EventParams &) {
-			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp/blob/experimental-vsh/CHANGELOG_EXPERIMENTAL.md");
+			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp/blob/experimental-vsh-2.0/CHANGELOG_EXPERIMENTAL.md");
 		});
 		links->Add(new Choice(mm->T("ExperimentalAboutReadme", "Experimental README"), ImageID("I_LINK_OUT")))->OnClick.Add([](UI::EventParams &) {
-			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp/blob/experimental-vsh/README_EXPERIMENTAL.md");
+			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp/blob/experimental-vsh-2.0/README_EXPERIMENTAL.md");
 		});
 	}
 	if (System_GetPropertyBool(SYSPROP_SUPPORTS_SHARE_TEXT)) {

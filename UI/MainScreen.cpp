@@ -550,7 +550,7 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 			mainButtons->Add(new Choice(mm->T("Load", "Load...")))->OnClick.Handle(this, &MainScreen::OnLoadFile);
 		}
 		mainButtons->Add(new Choice(mm->T("Game Settings", "Settings")))->OnClick.Handle(this, &MainScreen::OnGameSettings);
-		mainButtons->Add(new Choice(mm->T("ExperimentalAbout", "About Experimental VSH")))->OnClick.Add([this](UI::EventParams &) {
+		mainButtons->Add(new Choice(mm->T("ExperimentalAbout", "About PPSSPP Extend")))->OnClick.Add([this](UI::EventParams &) {
 			screenManager()->push(new ExperimentalAboutScreen());
 		});
 		mainButtons->Add(new Choice(mm->T("About PPSSPP")))->OnClick.Handle(this, &MainScreen::OnCredits);

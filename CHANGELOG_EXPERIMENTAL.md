@@ -1,6 +1,13 @@
-# PPSSPP Experimental VSH — Changelog
+# PPSSPP Extend — Changelog
 
 独自開発ブランチ `experimental-vsh` の変更履歴です。本家のバージョン番号・更新履歴とは別に管理します。以下のバージョンは独自機能の開発上の区分であり、GitタグやAPKの正式リリースを示すものではありません。
+
+## v0.8.4 — PPSSPP Extend / Upstream 2.0
+
+- 本家正式版v2.0の59コミットをマージし、旧版の77コミットと本家履歴を保持。GitHub上のマージ競合なし。
+- 新名称 PPSSPP Extend、Normal系のアプリID org.ppsspp.extend、独自版コード130000084。旧版は experimental-vsh に保存。
+- Androidの初期設定はアプリ専用保存先を優先。共有フォルダを手動選択する場合は旧版と分離すること。データ自動移行なし。
+- v0.8.4のビルド・実機互換性は未検証。
 
 ## v0.8.3 — Managed UMD Libraries and Memory Stick Copy
 
@@ -11,7 +18,7 @@
 
 ### Status
 - v0.8.2で専用フォルダ生成、3タブ表示、共通ISOの認識・起動の実機報告あり。旧FW音源は未確認。
-- v0.8.3のビルド・実機動作・SAF上のコピーとリネームは未検証。
+- v0.8.3の実機でメモステ間コピー、同名項目スキップ、VSHからのディスクロード、メモステISOロードの成功報告あり。異常終了・大容量コピー・ゲーム中のUMD交換は未確認。
 
 ## v0.8.2 — Managed ISO Libraries and Legacy Firmware Sounds
 

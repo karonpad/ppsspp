@@ -68,7 +68,7 @@ val experimentalSha = providers.git("rev-parse", "HEAD").takeIf { it.matches(Reg
 val experimentalBranch = branchName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "unknown" }
 val experimentalBaseTag = gitTag.replace(Regex("[^A-Za-z0-9._-]"), "_")
 val experimentalCiRun = providers.environmentVariable("GITHUB_RUN_ID").orNull?.takeIf { it.matches(Regex("[0-9]+")) } ?: "local"
-val experimentalVersionName = "v$experimentalRevision-experimental-vsh-${experimentalSha.take(12)}" + if (isDirty) "-dirty" else ""
+val experimentalVersionName = "v$experimentalRevision-extend-${experimentalSha.take(12)}" + if (isDirty) "-dirty" else ""
 
 dependencies {
 	// appcompat 1.8.0 and later need minSdk 23.
@@ -217,11 +217,11 @@ android {
 		create("normal") {
 			isDefault = true
 			// Independent Android app, keeping the JNI/Java namespace unchanged.
-			applicationId = "org.ppsspp.experimentalvsh"
+			applicationId = "org.ppsspp.extend"
 			versionName = experimentalVersionName
 			versionCode = experimentalVersionCode
 			println("INFO: Experimental Normal version: $experimentalVersionName $experimentalVersionCode")
-			manifestPlaceholders["achievementsActionPrefix"] = "org.ppsspp.experimentalvsh"
+			manifestPlaceholders["achievementsActionPrefix"] = "org.ppsspp.extend"
 			dimension = "variant"
 			externalNativeBuild {
 				cmake {

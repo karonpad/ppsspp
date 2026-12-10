@@ -741,8 +741,9 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 		// There's no sensible default directory. Let the user browse for files.
 		g_Config.defaultCurrentDirectory.clear();
 	} else {
-		g_Config.memStickDirectory = Path(external_dir);
-		g_Config.defaultCurrentDirectory = Path(external_dir);
+		// Extend must not silently open the original app's shared storage on legacy Android.
+		g_Config.memStickDirectory = g_extFilesDir.find("/org.ppsspp.extend/") != std::string::npos ? Path(g_extFilesDir) : Path(external_dir);
+		g_Config.defaultCurrentDirectory = g_Config.memStickDirectory;
 	}
 
 	Path memstickDirFile = g_Config.internalDataDirectory / "memstick_dir.txt";

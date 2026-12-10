@@ -112,8 +112,8 @@ MemStickScreen::MemStickScreen(bool initialSetup)
 	if (initialSetup_) {
 		// Preselect current choice.
 		if (System_GetPropertyBool(SYSPROP_ANDROID_SCOPED_STORAGE)) {
-			// Prefer an isolated app-specific directory for Experimental VSH.
-			choice_ = g_extFilesDir.find("/org.ppsspp.experimentalvsh/") != std::string::npos ? CHOICE_PRIVATE_DIRECTORY : CHOICE_BROWSE_FOLDER;
+			// Prefer an isolated app-specific directory for PPSSPP Extend.
+			choice_ = g_extFilesDir.find("/org.ppsspp.extend/") != std::string::npos ? CHOICE_PRIVATE_DIRECTORY : CHOICE_BROWSE_FOLDER;
 		} else {
 			WARN_LOG(Log::System, "Scoped storage not enabled - shouldn't be in MemStickScreen at initial setup");
 			choice_ = CHOICE_STORAGE_ROOT;
@@ -178,7 +178,7 @@ static std::string GetExplanationString(MemStickScreen::Choice choice) {
 		str += iz->T("DataCannotBeShared", "Data CANNOT be shared between PPSSPP regular/Gold!");
 		str += "\n";
 #if !PPSSPP_PLATFORM(UWP)
-		if (g_extFilesDir.find("/org.ppsspp.experimentalvsh/") != std::string::npos) {
+		if (g_extFilesDir.find("/org.ppsspp.extend/") != std::string::npos) {
 			str += bullet;
 			str += g_extFilesDir;
 			str += "\n";
