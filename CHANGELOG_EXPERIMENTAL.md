@@ -2,6 +2,17 @@
 
 独自開発ブランチ `experimental-vsh` の変更履歴です。本家のバージョン番号・更新履歴とは別に管理します。以下のバージョンは独自機能の開発上の区分であり、GitタグやAPKの正式リリースを示すものではありません。
 
+## v0.8.3 — Managed UMD Libraries and Memory Stick Copy
+
+### Added
+- UMD挿入・交換画面に3階層ISOタブを追加。現在の環境を保持し、既存のUMD処理で挿入・交換。
+- 同一PSPユーザー内の既存メモステ間で、GAME、SAVEDATA、ISOを種類別にコピー。同名項目は丸ごとスキップ。ワーカー処理、一時名・サイズ確認・リネームによる項目単位の公開。
+- 独自バージョンコード130000083。
+
+### Status
+- v0.8.2で専用フォルダ生成、3タブ表示、共通ISOの認識・起動の実機報告あり。旧FW音源は未確認。
+- v0.8.3のビルド・実機動作・SAF上のコピーとリネームは未検証。
+
 ## v0.8.2 — Managed ISO Libraries and Legacy Firmware Sounds
 
 ### Added
