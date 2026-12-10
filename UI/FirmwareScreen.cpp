@@ -883,6 +883,7 @@ public:
 	MSCopyPopup(const Path &source, const Path &target, int sourceId, int targetId, MSCopyKind kind)
 		: UI::PopupScreen(T(I18NCat::SYSTEM, "ExperimentalMSCopy"), T(I18NCat::DIALOG, "OK")),
 		  source_(source), target_(target), sourceId_(sourceId), targetId_(targetId), kind_(kind) {}
+	const char *tag() const override { return "ExperimentalMSCopy"; }
 	~MSCopyPopup() override {
 		if (task_) {
 			delete task_->BlockUntilReady();
