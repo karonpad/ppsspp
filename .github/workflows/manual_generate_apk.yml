@@ -53,7 +53,7 @@ jobs:
         uses: actions/setup-java@v6.3.0
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
           cache: 'gradle'
         
       #- name: Setup SDK # gradlew will install SDK automatically, thus this step not needed
@@ -64,8 +64,11 @@ jobs:
       #  with:
       #    ndk-version: r21e
 
-      - name: Check Git version
-        run: git describe --tags --match "v*" --always
+      - name: Check Git and Java versions
+        run: |
+          git describe --tags --match "v*" --always
+          java -version
+          ./gradlew --version
       
       - name: Assemble APK
         run: ./gradlew assemble${{ github.event.inputs.buildVariant }} --stacktrace

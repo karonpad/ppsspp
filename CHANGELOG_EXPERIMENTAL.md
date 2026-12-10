@@ -7,7 +7,8 @@
 - 本家正式版v2.0の59コミットをマージし、旧版の77コミットと本家履歴を保持。GitHub上のマージ競合なし。
 - 新名称 PPSSPP Extend、Normal系のアプリID org.ppsspp.extend、独自版コード130000084。旧版は experimental-vsh に保存。
 - Androidの初期設定はアプリ専用保存先を優先。共有フォルダを手動選択する場合は旧版と分離すること。データ自動移行なし。
-- v0.8.4のビルド・実機互換性は未検証。
+- 初回ビルドはFoojay resolver 1.0.0の取得失敗でC++コンパイル前に停止。JDK 21をActionsで明示的に導入し、不要な自動JDK取得プラグインとベンダー固定を解除。ローカルビルドもJDK 21が必要。Javaソース互換性17は維持。
+- v0.8.4の再ビルド・実機互換性は未検証。
 
 ## v0.8.3 — Managed UMD Libraries and Memory Stick Copy
 
