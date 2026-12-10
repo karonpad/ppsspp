@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh`
-- 独自機能のバージョン / Experimental revision: **v0.8.2**（ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.8.3**（ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -43,6 +43,14 @@ AndroidのPSP環境管理で、元の保存先直下の `ISO-SHARED`（全ユー
 
 PSP操作音の検索に従来の名前に加え、1.00 Bogus系のゼロ埋め名と1.02開発版系のVSH1113接頭辞を候補として追加します。RCO内のVAGを読み込めることが前提で、不一致や欠損の音は個別にPPSSPP標準音へフォールバックします。実際の旧FWファイルでの互換性は未検証です。ログに採用された音源名・読み取れたVAG名を出力します。
 
+## UMD挿入・交換とメモステコピー / UMD and Memory Stick copy
+
+UMD挿入・交換画面にもメインメニューと同じ表示設定の共通ISO、ユーザーISO、メモステISOタブを追加します。選択時は既存のUMD挿入・交換処理を利用し、現在のPSP環境を変更せず、ゲーム別コンビ切り替えや再起動を行いません。XMBのメモリースティック一覧への仮想マウントとは別機能です。
+
+AndroidのPSPファームウェア画面の「メモリースティックユーザー → メモステ間データコピー」で、現在のPSPユーザーに属する既存スロットから任意のコピー元・先を選びます。対象は PSP/GAME、PSP/SAVEDATA、メモステ直下のISOのいずれか1種類ずつです。ゲーム実行中は不可。コピー先に同名の項目があればフォルダ単位でスキップし、コピー元・既存項目の削除や上書きは行いません。NAND、SYSTEM、ステート、共有ISO、ユーザー専用ISO、他PSPユーザーは対象外です。
+
+コピーはワーカーで行い、新規項目ごとに一時名で作成、ファイルの書き込み・サイズ確認後に同じ親フォルダ内で正式名へ変更します。ハッシュ照合・全体の一括ロールバック・途中キャンセルは未実装です。失敗時は停止し、完了済み項目と .experimental-copy-* の一時項目が残る場合があります。処理中は外部アプリで対象フォルダを変更しないでください。SAFプロバイダのリネーム対応が必要です。
+
 ## スロット上限 / Slot limits
 
 「設定 → システム → PSPファームウェア（XMB）」の「スロット上限設定」で、NAND・メモステ・コンビの新規作成番号上限、1ゲームあたりの起動プロファイル登録数、ステートセーブ枠数を個別に1〜999へ設定できます。初期値は999です。NAND・メモステ・コンビ・ゲーム別プロファイルの上限は基準PSPフォルダ内の共通設定（2記録ジャーナル）として保持し、ステート枠数は従来通りメモステごとのppsspp.iniで管理します。
@@ -73,7 +81,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「Experimental VSHについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.2は130000082（v0.8.1の130000081より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.3は130000083（v0.8.2の130000082より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 
