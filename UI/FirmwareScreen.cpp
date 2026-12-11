@@ -2236,28 +2236,35 @@ public:
 		using namespace UI;
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 		progressText_ = nullptr;
+		// Only the compact actions stay outside the scroll area. Long localized
+		// hints must never consume the space reserved for category selection.
+		if (!restore_ && !task_ && !finished_) {
+			auto *actions = parent->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+			actions->Add(new Choice(sy->T("ExperimentalMSCopySelectAll", "Select all"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) {
+				selected_.fill(true);
+			});
+			actions->Add(new Choice(sy->T("ExperimentalBackupNoISO", "Exclude all ISO"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) {
+				selected_[BackupSharedISO] = selected_[BackupUserISO] = selected_[BackupMSISO] = false;
+			});
+		}
+		auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+		auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
 		if (task_) {
-			parent->Add(new TextView(sy->T("ExperimentalBackupRunning", "Copying files. Keep the app open."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
-			progressText_ = parent->Add(new TextView(EnvironmentProgressText(progress_->Read(), false, zip_), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			content->Add(new TextView(sy->T("ExperimentalBackupRunning", "Copying files. Keep the app open."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			progressText_ = content->Add(new TextView(EnvironmentProgressText(progress_->Read(), false, zip_), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 		} else if (finished_) {
-			parent->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			content->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		} else {
-			parent->Add(new TextView(sy->T(zip_ ? (restore_ ? "ExperimentalZipRestoreHint" : "ExperimentalZipBackupHint") : (restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint")), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-			if (restore_) {
-				parent->Add(new TextView(backup_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-				parent->Add(new TextView(sy->T("ExperimentalPartialRestoreHint", "Partial backups restore only included data. Check missing data before switching."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-			} else {
-				parent->Add(new TextView(sy->T("ExperimentalBackupSelectHint", "Choose categories for all users and slots. Settings and other managed data are always included."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-				auto *actions = parent->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
-				actions->Add(new Choice(sy->T("ExperimentalMSCopySelectAll", "Select all"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) { selected_.fill(true); });
-				actions->Add(new Choice(sy->T("ExperimentalBackupNoISO", "Exclude all ISO"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) {
-					selected_[BackupSharedISO] = selected_[BackupUserISO] = selected_[BackupMSISO] = false;
-				});
-				auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
-				auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
+			if (!restore_) {
 				for (int i = 0; i < BackupCategoryCount; ++i)
 					content->Add(new CheckBox(&selected_[i], sy->T(kBackupKeys[i], kBackupLabels[i])));
-				parent->Add(new TextView(sy->T("ExperimentalPartialBackupHint", "Excluded data is not restored. Boot and combo compatibility is not guaranteed for partial backups."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+				content->Add(new TextView(sy->T("ExperimentalBackupSelectHint", "Choose categories for all users and slots. Settings and other managed data are always included."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+				content->Add(new TextView(sy->T("ExperimentalPartialBackupHint", "Excluded data is not restored. Boot and combo compatibility is not guaranteed for partial backups."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			}
+			content->Add(new TextView(sy->T(zip_ ? (restore_ ? "ExperimentalZipRestoreHint" : "ExperimentalZipBackupHint") : (restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint")), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			if (restore_) {
+				content->Add(new TextView(backup_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+				content->Add(new TextView(sy->T("ExperimentalPartialRestoreHint", "Partial backups restore only included data. Check missing data before switching."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 			}
 			parent->Add(new Choice(sy->T("ExperimentalBackupStart", "Start")))->OnClick.Add([this](UI::EventParams &) {
 				if (task_ || finished_ || PSP_IsInited() || GetExperimentalUserPath(1) != root_)
@@ -2285,7 +2292,7 @@ public:
 		}
 	}
 protected:
-	bool FillVertical() const override { return !restore_ && !task_ && !finished_; }
+	bool FillVertical() const override { return true; }
 	bool CanComplete(DialogResult) override { return task_ == nullptr; }
 	void update() override {
 		UI::PopupScreen::update();
