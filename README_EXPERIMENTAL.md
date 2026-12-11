@@ -42,6 +42,10 @@ Androidの環境管理ツールにZIP方式を追加。既存のフォルダ形�
 
 全選択は従来V1、部分バックアップはV2マーカーに選択マスクを保存します。v0.9.5以降で復元でき、従来のV1も復元可能です。復元完了時に除外カテゴリを表示。既存環境への上書きなし。復元フォルダを稼働環境にした場合は親フォルダを削除しないでください。v0.9.4のZIPバックアップ・復元・環境切り替え・ゲーム内読込は実機成功報告あり。v0.9.5は未検証です。
 
+## 公開用ビルド / Release build
+
+Manual Generate Android APK で NormalDebug と fullSource=true を選ぶと、同一Actions実行・同一コミットからAPKと依存ソース込みZIP、SOURCE-INFO.txt、SHA256SUMS.txtを別々のArtifactsに生成します。ソースは再帰サブモジュールと全追跡ファイルを含め、Git履歴・ビルド環境は含めません。実機確認後、APKと対応ソースを同一コミットの extend-v0.9.5 タグのPre-releaseに添付します。日英ノートの原案は [RELEASE_NOTES_0.9.5.md](RELEASE_NOTES_0.9.5.md)。公開は手動です。依存ライセンス等の最終確認は別途必要です。
+
 ## 主な独自機能 / Features
 
 | 機能 / Feature | 仕様 / Specification |

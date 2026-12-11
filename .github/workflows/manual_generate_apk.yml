@@ -3,6 +3,12 @@ on:
   workflow_dispatch:
     inputs:
 
+      fullSource:
+        type: boolean
+        description: 'Also generate full source ZIP with recursive submodules'
+        required: false
+        default: false
+
       buildVariant:
         type: choice
         description: 'Build Variant'
@@ -104,3 +110,100 @@ jobs:
           name: ${{ steps.package.outputs.label }}
           path: ppsspp/
           if-no-files-found: error
+
+  source:
+    name: Archive matching APK source and recursive submodules
+    if: inputs.fullSource
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      SOURCE_SHA: ${{ github.sha }}
+      SOURCE_DIR: PPSSPP-Extend-source
+      BUILD_VARIANT: ${{ inputs.buildVariant }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: PPSSPP-Extend-source
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify exact source and recursive dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git submodule status --recursive | tee "$RUNNER_TEMP/extend-submodules.txt"
+          if grep -Eq '^[+-U]' "$RUNNER_TEMP/extend-submodules.txt"; then
+            echo "Uninitialized or mismatched submodule" >&2
+            exit 1
+          fi
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git submodule foreach --recursive 'test -z "$(git status --porcelain --untracked-files=all)"'
+
+      - name: Archive and verify tracked files
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision="$(sed -n '1p' "$SOURCE_DIR/EXPERIMENTAL_VERSION.txt")"
+          versionCode="$(sed -n '2p' "$SOURCE_DIR/EXPERIMENTAL_VERSION.txt")"
+          [[ "$revision" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$versionCode" =~ ^[0-9]+$ ]]
+          out="$RUNNER_TEMP/extend-source"
+          mkdir -p "$out"
+          archive="PPSSPP-Extend-v${revision}-${SOURCE_SHA:0:12}-FullSource.zip"
+          zip -q -r -y "$out/$archive" "$SOURCE_DIR" -x '*/.git' '*/.git/*'
+          unzip -tq "$out/$archive"
+          python3 - "$out/$archive" "$SOURCE_DIR" <<'PY'
+          import os, subprocess, sys, zipfile
+          from pathlib import Path
+          archive, root = sys.argv[1:]
+          root_path = Path(root).resolve()
+          with zipfile.ZipFile(archive) as z:
+              names = set(z.namelist())
+              if any(".git" in name.split("/") for name in names):
+                  raise SystemExit("Unexpected Git metadata")
+              def verify(repo):
+                  files = subprocess.check_output(["git", "-C", str(repo), "ls-files", "--stage", "-z"])
+                  for row in files.split(b"\0"):
+                      if not row:
+                          continue
+                      metadata, raw = row.split(b"\t", 1)
+                      mode, oid, stage = metadata.split()
+                      if stage != b"0":
+                          raise SystemExit("Unmerged index entry")
+                      p = repo / os.fsdecode(raw)
+                      if mode == b"160000":
+                          actual = subprocess.check_output(["git", "-C", str(p), "rev-parse", "HEAD"]).strip()
+                          if actual != oid:
+                              raise SystemExit(f"Submodule mismatch: {p}")
+                          verify(p)
+                      else:
+                          name = root + "/" + p.relative_to(root_path).as_posix()
+                          if name not in names:
+                              raise SystemExit(f"Missing tracked file: {name}")
+              verify(root_path)
+              print("All tracked files and recursive submodules are present.")
+          PY
+          {
+            printf 'PPSSPP Extend v%s\nSource commit: %s\nAndroid version code: %s\n' "$revision" "$SOURCE_SHA" "$versionCode"
+            printf 'Source repository: https://github.com/karonpad/ppsspp\n'
+            printf 'Build variant: %s\nActions run: %s / attempt %s\n' "$BUILD_VARIANT" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf '\nRecursive submodule revisions:\n'
+            cat "$RUNNER_TEMP/extend-submodules.txt"
+            printf '\nTo obtain original Git history and build metadata:\n'
+            printf 'git clone https://github.com/karonpad/ppsspp.git\ncd ppsspp\ngit checkout %s\ngit submodule update --init --recursive\n' "$SOURCE_SHA"
+          } > "$out/SOURCE-INFO.txt"
+          (cd "$out" && sha256sum "$archive" SOURCE-INFO.txt > SHA256SUMS.txt)
+
+      - name: Upload full source archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: PPSSPP-Extend-FullSource-${{ github.sha }}-attempt${{ github.run_attempt }}
+          path: ${{ runner.temp }}/extend-source/
+          if-no-files-found: error
+          compression-level: 0
