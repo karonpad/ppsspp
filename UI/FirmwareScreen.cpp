@@ -1,5 +1,8 @@
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
+#include <memory>
+#include <mutex>
 #if defined(__ANDROID__)
 #include <sys/stat.h>
 #endif
@@ -765,7 +768,72 @@ static bool MSCopySafeExisting(const Path &path, bool directory) {
 	return false;
 #endif
 }
-static bool MSCopyFile(const Path &from, const Path &to, uint64_t expected) {
+// The worker publishes snapshots; the UI never reads mutable worker fields directly.
+enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize };
+using CopyClock = std::chrono::steady_clock;
+struct CopyProgressSnapshot {
+	CopyPhase phase = CopyPhase::Prepare;
+	std::string path;
+	uint64_t current = 0;
+	uint64_t expected = 0;
+	uint64_t written = 0;
+	uint64_t files = 0;
+	uint64_t directories = 0;
+	int rootsDone = 0;
+	int rootsTotal = 0;
+	CopyClock::time_point started = CopyClock::now();
+	CopyClock::time_point last = started;
+};
+class CopyProgress {
+public:
+	CopyProgressSnapshot Read() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		return value_;
+	}
+	void Phase(CopyPhase phase, std::string_view path = {}, uint64_t expected = 0) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		value_.phase = phase;
+		value_.path = std::string(path);
+		value_.current = 0;
+		value_.expected = expected;
+		value_.last = CopyClock::now();
+	}
+	void Bytes(uint64_t count) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		value_.current += count;
+		value_.written += count;
+		value_.last = CopyClock::now();
+	}
+	void Verify() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		value_.phase = CopyPhase::Verify;
+		value_.last = CopyClock::now();
+	}
+	void EntryDone(bool directory) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		if (directory)
+			++value_.directories;
+		else
+			++value_.files;
+		value_.last = CopyClock::now();
+	}
+	void RootTotal(int total) {
+		std::lock_guard<std::mutex> lock(mutex_);
+		value_.rootsTotal = total;
+		value_.last = CopyClock::now();
+	}
+	void RootDone() {
+		std::lock_guard<std::mutex> lock(mutex_);
+		++value_.rootsDone;
+		value_.last = CopyClock::now();
+	}
+private:
+	std::mutex mutex_;
+	CopyProgressSnapshot value_;
+};
+static bool MSCopyFile(const Path &from, const Path &to, uint64_t expected, CopyProgress *progress = nullptr, std::string_view relative = {}) {
+	if (progress)
+		progress->Phase(CopyPhase::File, relative, expected);
 	if (!MSCopySafeExisting(from, false) || File::Exists(to))
 		return false;
 	FILE *input = File::OpenCFile(from, "rb");
@@ -787,6 +855,8 @@ static bool MSCopyFile(const Path &from, const Path &to, uint64_t expected) {
 				break;
 			}
 			total += count;
+			if (progress)
+				progress->Bytes(count);
 		}
 		if (count < buffer.size()) {
 			if (ferror(input) || !feof(input))
@@ -794,29 +864,40 @@ static bool MSCopyFile(const Path &from, const Path &to, uint64_t expected) {
 			break;
 		}
 	}
+	if (progress)
+		progress->Verify();
 	if (fclose(input) != 0)
 		ok = false;
 	if (fclose(output) != 0)
 		ok = false;
 	File::FileInfo verify;
-	return ok && total == expected && File::GetFileInfo(to, &verify) &&
+	const bool verified = ok && total == expected && File::GetFileInfo(to, &verify) &&
 		verify.exists && !verify.isDirectory && verify.size == total;
+	if (verified && progress)
+		progress->EntryDone(false);
+	return verified;
 }
-static bool MSCopyEntry(const Path &from, const Path &to, const File::FileInfo &info, int depth) {
+static bool MSCopyEntry(const Path &from, const Path &to, const File::FileInfo &info, int depth, CopyProgress *progress = nullptr, const std::string &relative = {}) {
 	if (depth > 64 || !MSCopySafeExisting(from, info.isDirectory) || File::Exists(to))
 		return false;
 	if (!info.isDirectory)
-		return MSCopyFile(from, to, info.size);
+		return MSCopyFile(from, to, info.size, progress, relative);
+	if (progress)
+		progress->Phase(CopyPhase::Directory, relative);
 	if (!File::CreateDir(to) || !MSCopySafeExisting(to, true))
 		return false;
 	std::vector<File::FileInfo> children;
+	if (progress)
+		progress->Phase(CopyPhase::Listing, relative);
 	if (!File::GetFilesInDir(from, &children, nullptr, File::GETFILES_GETHIDDEN))
 		return false;
 	for (const auto &child : children) {
 		if (!IsSafePathComponent(child.name) ||
-			!MSCopyEntry(from / child.name, to / child.name, child, depth + 1))
+			!MSCopyEntry(from / child.name, to / child.name, child, depth + 1, progress, progress ? relative + "/" + child.name : std::string()))
 			return false;
 	}
+	if (progress)
+		progress->EntryDone(true);
 	return true;
 }
 
@@ -991,8 +1072,9 @@ static bool ReadEnvironmentBackup(const Path &container, std::string *layout) {
 static bool EnvironmentRootEntry(std::string_view name) {
 	return name == "PSP" || name == "PSP-USERS" || name == "ISO-SHARED" || name == "ISO-USER" || name == "ISO";
 }
-static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, bool restore) {
+static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, bool restore, CopyProgress *progress) {
 	auto *r = new EnvironmentBackupResult();
+	progress->Phase(CopyPhase::Prepare);
 	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
 		r->error = "Configured PSP environment root is unavailable.";
 		return r;
@@ -1003,10 +1085,12 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 		return r;
 	}
 	std::vector<File::FileInfo> existing;
+	progress->Phase(CopyPhase::Listing, kEnvironmentBackupBank);
 	if (!File::GetFilesInDir(bank, &existing, nullptr, File::GETFILES_GETHIDDEN)) {
 		r->error = "Cannot list backup bank.";
 		return r;
 	}
+	progress->Phase(CopyPhase::Prepare);
 	std::string layout = GetPSPFolderOf(root) == root ? "PSP" : "DATA";
 	Path from = root;
 	if (restore) {
@@ -1036,6 +1120,7 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 		return r;
 	}
 	std::vector<File::FileInfo> entries;
+	progress->Phase(CopyPhase::Listing, layout);
 	if (!File::GetFilesInDir(from, &entries, nullptr, File::GETFILES_GETHIDDEN)) {
 		r->error = "Cannot list source root.";
 		return r;
@@ -1043,6 +1128,9 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 	// For a storage root not named PSP, copy only managed top-level directories.
 	// A root named PSP already contains the PSP directory's contents.
 	bool foundPSP = false;
+	progress->RootTotal((int)std::count_if(entries.begin(), entries.end(), [&](const File::FileInfo &entry) {
+		return entry.name != kEnvironmentBackupBank && (layout != "DATA" || EnvironmentRootEntry(entry.name));
+	}));
 	for (const auto &entry : entries) {
 		if (!IsSafePathComponent(entry.name)) {
 			r->error = "Unsafe source entry.";
@@ -1054,10 +1142,11 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 			continue;
 		if (entry.name == "PSP" && entry.isDirectory)
 			foundPSP = true;
-		if (!MSCopyEntry(from / entry.name, target / entry.name, entry, 0)) {
+		if (!MSCopyEntry(from / entry.name, target / entry.name, entry, 0, progress, entry.name)) {
 			r->error = "Copy or size verification failed: " + entry.name;
 			return r;
 		}
+		progress->RootDone();
 	}
 	if (layout == "DATA" && !foundPSP) {
 		r->error = "PSP directory was missing from source listing.";
@@ -1065,6 +1154,7 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 	}
 	// Publish only after every listed file has copied and passed the size check.
 	// No existing snapshot or active environment is removed or overwritten.
+	progress->Phase(CopyPhase::Finalize, kEnvironmentBackupMarker);
 	const std::string marker = std::string(restore ? "EXTEND-RESTORE-V1:" : "EXTEND-BACKUP-V1:") + layout + "\n";
 	const Path complete = container / kEnvironmentBackupMarker;
 	std::string readBack;
@@ -1072,6 +1162,44 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 		!File::ReadBinaryFileToString(complete, &readBack) || readBack != marker)
 		r->error = "Cannot write completion marker.";
 	return r;
+}
+static std::string CopySize(uint64_t bytes) {
+	if (bytes >= 1073741824ULL)
+		return StringFromFormat("%.2f GiB", (double)bytes / 1073741824.0);
+	if (bytes >= 1048576ULL)
+		return StringFromFormat("%.2f MiB", (double)bytes / 1048576.0);
+	return StringFromFormat("%.1f KiB", (double)bytes / 1024.0);
+}
+static const char *CopyPhaseKey(CopyPhase phase) {
+	switch (phase) {
+	case CopyPhase::Prepare: return "ExperimentalBackupPhasePrepare";
+	case CopyPhase::Listing: return "ExperimentalBackupPhaseListing";
+	case CopyPhase::Directory: return "ExperimentalBackupPhaseDirectory";
+	case CopyPhase::File: return "ExperimentalBackupPhaseFile";
+	case CopyPhase::Verify: return "ExperimentalBackupPhaseVerify";
+	case CopyPhase::Finalize: return "ExperimentalBackupPhaseFinalize";
+	}
+	return "ExperimentalBackupPhasePrepare";
+}
+static std::string EnvironmentProgressText(const CopyProgressSnapshot &p) {
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const auto now = CopyClock::now();
+	const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - p.started).count();
+	const auto idle = std::chrono::duration_cast<std::chrono::seconds>(now - p.last).count();
+	std::string out(sy->T(CopyPhaseKey(p.phase)));
+	out += "\n" + (p.path.empty() ? std::string("-") : p.path);
+	if (p.phase == CopyPhase::File || p.phase == CopyPhase::Verify) {
+		out += "\n" + std::string(sy->T("ExperimentalBackupCurrentFile")) + ": " + CopySize(p.current) + " / " + CopySize(p.expected);
+		if (p.expected)
+			out += StringFromFormat(" (%.1f%%)", std::min(100.0, 100.0 * (double)p.current / (double)p.expected));
+	}
+	out += "\n" + std::string(sy->T("ExperimentalBackupRootProgress")) + StringFromFormat(": %d / %d", p.rootsDone, p.rootsTotal);
+	out += "\n" + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(p.written);
+	out += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)p.files);
+	out += "\n" + std::string(sy->T("ExperimentalBackupCompletedDirectories")) + StringFromFormat(": %llu", (unsigned long long)p.directories);
+	out += "\n" + std::string(sy->T("ExperimentalBackupElapsed")) + StringFromFormat(": %lld s", (long long)elapsed);
+	out += " / " + std::string(sy->T("ExperimentalBackupLastActivity")) + StringFromFormat(": %lld s", (long long)idle);
+	return out;
 }
 class EnvironmentBackupPopup : public UI::PopupScreen {
 public:
@@ -1088,8 +1216,10 @@ public:
 	void CreatePopupContents(UI::ViewGroup *parent) override {
 		using namespace UI;
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		progressText_ = nullptr;
 		if (task_) {
-			parent->Add(new TextView(sy->T("ExperimentalBackupRunning", "Copying files. Keep the app open."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			parent->Add(new TextView(sy->T("ExperimentalBackupRunning", "Copying files. Keep the app open."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			progressText_ = parent->Add(new TextView(EnvironmentProgressText(progress_->Read()), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 		} else if (finished_) {
 			parent->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		} else {
@@ -1105,8 +1235,9 @@ public:
 					RecreateViews();
 					return;
 				}
+				progress_ = std::make_shared<CopyProgress>();
 				task_ = Promise<EnvironmentBackupResult *>::Spawn(&g_threadManager,
-					[root = root_, backup = backup_, restore = restore_]() { return RunEnvironmentBackup(root, backup, restore); },
+					[root = root_, backup = backup_, restore = restore_, progress = progress_]() { return RunEnvironmentBackup(root, backup, restore, progress.get()); },
 					TaskType::IO_BLOCKING, TaskPriority::NORMAL);
 				RecreateViews();
 			});
@@ -1119,10 +1250,19 @@ protected:
 		if (!task_)
 			return;
 		auto *result = task_->Poll();
-		if (!result)
+		if (!result) {
+			const auto now = CopyClock::now();
+			if (progressText_ && now - lastRefresh_ >= std::chrono::milliseconds(500)) {
+				progressText_->SetText(EnvironmentProgressText(progress_->Read()));
+				lastRefresh_ = now;
+			}
 			return;
+		}
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 		status_ = std::string(sy->T(result->error.empty() ? (restore_ ? "ExperimentalRestoreDone" : "ExperimentalBackupDone") : "ExperimentalBackupFailed"));
+		const auto finalProgress = progress_->Read();
+		status_ += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)finalProgress.files);
+		status_ += " / " + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(finalProgress.written);
 		if (!result->error.empty())
 			status_ += "\n" + result->error;
 		if (!result->output.empty())
@@ -1139,6 +1279,9 @@ private:
 	bool restore_;
 	bool finished_ = false;
 	Promise<EnvironmentBackupResult *> *task_ = nullptr;
+	std::shared_ptr<CopyProgress> progress_;
+	UI::TextView *progressText_ = nullptr;
+	CopyClock::time_point lastRefresh_{};
 	std::string status_;
 };
 #endif
