@@ -120,7 +120,8 @@ static void CalculateFPS() {
 		actualFps = (float)(actualFlips - lastActualFlips);
 
 		fps = frames / (now - lastFpsTime);
-		flips = (float)(g_Config.iDisplayRefreshRate * (double)(gpuStats.totals.numFlips - lastNumFlips) / frames);
+		// At very low virtual refresh rates a sampling interval may have no vblanks.
+		flips = frames > 0.0 ? (float)(std::clamp(g_Config.iDisplayRefreshRate, 1, 1000) * (double)(gpuStats.totals.numFlips - lastNumFlips) / frames) : 0.0f;
 
 		lastFpsFrame = numVBlanks;
 		lastNumFlips = gpuStats.totals.numFlips;

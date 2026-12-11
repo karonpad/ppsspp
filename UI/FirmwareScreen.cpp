@@ -2467,7 +2467,7 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore, bool zip) {
 				std::string layout;
 				unsigned mask = kBackupAll;
 				if (source.empty() || (zip ? !MSCopySafeExisting(source, false) : !ReadEnvironmentBackup(source, &layout, &mask))) {
-					g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid or incomplete Extend backup.", 5.0f);
+					g_OSD.Show(OSDType::MESSAGE_ERROR, T(I18NCat::SYSTEM, "ExperimentalInvalidExternalBackup", "Invalid or incomplete Extend backup."), 5.0f);
 					return;
 				}
 				ChooseEnvironmentBackupDestination(root, source, true, zip);
@@ -2503,7 +2503,7 @@ void FirmwareScreen::ChooseEnvironmentBackupDestination(const Path &root, const 
 							return;
 						const Path bank(value);
 						if (!BackupDestinationAllowed(root, bank)) {
-							g_OSD.Show(OSDType::MESSAGE_ERROR, "Choose a writable local folder outside managed PSP data.", 5.0f);
+							g_OSD.Show(OSDType::MESSAGE_ERROR, T(I18NCat::SYSTEM, "ExperimentalUnsafeBackupDestination", "Choose a writable local folder outside managed PSP data."), 5.0f);
 							return;
 						}
 						screenManager()->push(new EnvironmentBackupPopup(root, backup, bank, restore, zip));

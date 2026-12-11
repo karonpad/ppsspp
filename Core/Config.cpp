@@ -1093,7 +1093,7 @@ static constexpr ConfigSetting graphicsSettings[] = {
 		.Label(I18NCat::DEVELOPER, "Vertex"),
 
 	ConfigSetting("DisplayRefreshRate", SETTING(g_Config, iDisplayRefreshRate), 60, CfgFlag::PER_GAME)
-		.Label(I18NCat::DEVELOPER, "Display refresh rate").Range(60, 1000).Units("Hz"),
+		.Label(I18NCat::DEVELOPER, "Display refresh rate").Range(1, 1000).Units("Hz"),
 };
 
 static int LegacyVolumeToNewVolume(int legacy, int max) {
@@ -1176,18 +1176,18 @@ static constexpr ConfigSetting soundSettings[] = {
 
 	// Current volume settings.
 	ConfigSetting("GameVolume", SETTING(g_Config, iGameVolume), &DefaultGameVolume, CfgFlag::PER_GAME)
-		.Label(I18NCat::AUDIO, "Game volume").Range(VOLUME_OFF, VOLUMEHI_FULL).Units("%").ZeroLabel("Mute"),
+		.Label(I18NCat::AUDIO, "Game volume").Range(VOLUME_OFF, VOLUMEHI_BOOST_MAX).Units("%").ZeroLabel("Mute"),
 	ConfigSetting("ReverbRelativeVolume", SETTING(g_Config, iReverbVolume), &DefaultReverbVolume, CfgFlag::PER_GAME)
 		.Label(I18NCat::AUDIO, "Reverb volume").Range(VOLUME_OFF, 2 * VOLUMEHI_FULL).Units("%").ZeroLabel("Disabled"),
 	ConfigSetting("AltSpeedRelativeVolume", SETTING(g_Config, iAltSpeedVolume), VOLUMEHI_FULL, CfgFlag::PER_GAME)
-		.Label(I18NCat::AUDIO, "Alternate speed volume").Range(VOLUME_OFF, VOLUMEHI_FULL).Units("%").ZeroLabel("Mute"),
+		.Label(I18NCat::AUDIO, "Alternate speed volume").Range(VOLUME_OFF, VOLUMEHI_BOOST_MAX).Units("%").ZeroLabel("Mute"),
 	ConfigSetting("ReverbFilter", SETTING(g_Config, bReverbFilter), true, CfgFlag::PER_GAME),
 	ConfigSetting("AchievementVolume", SETTING(g_Config, iAchievementVolume), &DefaultAchievementVolume, CfgFlag::PER_GAME)
-		.Label(I18NCat::AUDIO, "Achievement sound volume").Range(VOLUME_OFF, VOLUMEHI_FULL).Units("%").ZeroLabel("Mute"),
+		.Label(I18NCat::AUDIO, "Achievement sound volume").Range(VOLUME_OFF, VOLUMEHI_BOOST_MAX).Units("%").ZeroLabel("Mute"),
 	ConfigSetting("UIVolume", SETTING(g_Config, iUIVolume), 75, CfgFlag::DEFAULT)
-		.Label(I18NCat::AUDIO, "UI volume").Range(VOLUME_OFF, VOLUMEHI_FULL).Units("%").ZeroLabel("Mute"),
+		.Label(I18NCat::AUDIO, "UI volume").Range(VOLUME_OFF, VOLUMEHI_BOOST_MAX).Units("%").ZeroLabel("Mute"),
 	ConfigSetting("GamePreviewVolume", SETTING(g_Config, iGamePreviewVolume), &DefaultGamePreviewVolume, CfgFlag::DEFAULT)
-		.Label(I18NCat::AUDIO, "Game preview volume").Range(VOLUME_OFF, VOLUMEHI_FULL).Units("%").ZeroLabel("Mute"),
+		.Label(I18NCat::AUDIO, "Game preview volume").Range(VOLUME_OFF, VOLUMEHI_BOOST_MAX).Units("%").ZeroLabel("Mute"),
 
 	ConfigSetting("AudioDevice", SETTING(g_Config, sAudioDevice), "", CfgFlag::DEFAULT)
 		.Label(I18NCat::AUDIO, "Device"),
@@ -2809,6 +2809,8 @@ float Volume10ToMultiplier(int volume) {
 // NOTE: This is used for new volume parameters.
 // It uses a more intuitive-feeling curve.
 float Volume100ToMultiplier(int volume) {
+	if (volume <= 0)
+		return 0.0f;
 	// Switch to linear above the 1.0f point.
 	if (volume > 100) {
 		return volume / 100.0f;

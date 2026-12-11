@@ -57,7 +57,8 @@ enum class HomeScreenStyle {
 
 constexpr int VOLUME_OFF = 0;
 constexpr int VOLUME_FULL = 10;
-constexpr int VOLUMEHI_FULL = 100;  // for newer volume params. will convert them all later
+constexpr int VOLUMEHI_FULL = 100;  // unity gain, keep existing defaults and migration
+constexpr int VOLUMEHI_BOOST_MAX = 200;  // Extend: optional amplification above unity
 constexpr int AUDIOSAMPLES_MIN = 0;
 constexpr int AUDIOSAMPLES_MAX = 2048;
 constexpr float NO_DEFAULT_FLOAT = -1000000.0f;

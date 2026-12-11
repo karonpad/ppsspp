@@ -1512,8 +1512,11 @@ void Register_sceDisplay_driver() {
 static void __DisplaySetFramerate(void) {
 	if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_VR)
 		framerate = g_Config.bForce72Hz ? 72 : 60;
-	else
-		framerate = g_Config.iDisplayRefreshRate;
+	else {
+		// Keep network/hardcore restrictions; never permit a zero or negative period.
+		const int minRate = (!NetworkAllowSpeedControl() || Achievements::HardcoreModeActive()) ? 60 : 1;
+		framerate = std::clamp(g_Config.iDisplayRefreshRate, minRate, 1000);
+	}
 
 	timePerVblank = 1.001 / (double)framerate;
 	frameMs = 1001.0 / (double)framerate;

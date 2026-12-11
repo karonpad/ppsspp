@@ -5,13 +5,13 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh-2.0`
-- 独自機能のバージョン / Experimental revision: **v0.9.5**（選択バックアップ・公開候補 / preview candidate, testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.9.6**（外部バックアップ・音量・仮想Hz拡張・リリース自動化 / preview candidate, testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
 ## 本家2.0との統合 / Upstream 2.0 integration
 
-本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は下記の3つの独立アプリIDで、本家・旧版および相互に共存できます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。v0.9.4までAndroid NormalDebugの主要機能は実機成功報告あり。v0.9.5は未検証です。
+本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は下記の3つの独立アプリIDで、本家・旧版および相互に共存できます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。v0.9.4までAndroid NormalDebugの主要機能は実機成功報告あり。v0.9.5は2026-12-12（JST）にプレビュー公開済み。Full Access版の起動・復元・体感性能改善の実機報告あり。
 
 ## ゲーム別コンビ再起動診断 / Combo restart diagnostic
 
@@ -40,7 +40,21 @@ Androidの環境管理ツールにZIP方式を追加。既存のフォルダ形�
 
 フォルダ・ZIPの両方式で、全ユーザー・全メモステ共通の7カテゴリ（NAND、GAME、SAVEDATA、PPSSPP_STATE、共通ISO、ユーザーISO、メモステISO）を選択できます。初期状態は全選択。ISO一括除外も可能。設定・管理情報・その他の既存管理データは常に保持します。個別ファイルやユーザー単位の選択ではありません。既知の管理階層だけに除外を適用します。外部パスは従来通り対象外。除外したデータは復元されず、コンビや起動の互換性は保証されません。
 
-全選択は従来V1、部分バックアップはV2マーカーに選択マスクを保存します。v0.9.5以降で復元でき、従来のV1も復元可能です。復元完了時に除外カテゴリを表示。既存環境への上書きなし。復元フォルダを稼働環境にした場合は親フォルダを削除しないでください。v0.9.4のZIPバックアップ・復元・環境切り替え・ゲーム内読込は実機成功報告あり。v0.9.5は未検証です。
+全選択は従来V1、部分バックアップはV2マーカーに選択マスクを保存します。v0.9.5以降で復元でき、従来のV1も復元可能です。復元完了時に除外カテゴリを表示。既存環境への上書きなし。復元フォルダを稼働環境にした場合は親フォルダを削除しないでください。v0.9.4のZIPバックアップ・復元・環境切り替え・ゲーム内読込は実機成功報告あり。v0.9.5は2026-12-12（JST）にプレビュー公開済み。Full Access版の起動・復元・体感性能改善の実機報告あり。
+
+## 保存先・復元元の選択 / External backup and restore (v0.9.6)
+
+フォルダ／ZIPバックアップ開始前に、従来の EXTEND-BACKUPS または別の保存先をAndroidのフォルダ選択画面から指定できます。復元は従来の一覧のほか、別の場所にある完了済みバックアップフォルダ（EXTEND-COMPLETE.txt を含む親フォルダ）またはExtend形式ZIPを直接選択でき、展開先も独立して指定できます。ファイル名の変更は外部ZIP選択時に許容します。従来のV1/V2形式を維持し、新規 backup-NNNN / restore-NNNN の空き番号を使用します。既存データへの上書き・自動切替は行いません。
+
+書き込み先は安全性を確認できるローカルフォルダ（内蔵ストレージ・SDカードの標準Android外部ストレージプロバイダ）に限定します。管理対象のPSPツリー内への再帰コピーや、フォルダ復元元内への展開を拒否します。旧保管庫は従来通り使用できます。クラウド等の不透明なプロバイダのフォルダは未対応です。ZIPは読み込み・seekに対応するプロバイダが必要です。権限・空き容量・ファイルの同時変更に注意してください。Android実機検証は未実施です。
+
+Choose the legacy backup bank or another local destination folder. Restore a completed folder snapshot or an Extend ZIP from the system picker, with an independently selected extraction destination. No overwrite or automatic activation. The archive formats are unchanged. Output is limited to verifiable local folders; opaque/cloud directory providers are not supported.
+
+## 音量・仮想リフレッシュレート / Audio and virtual refresh (v0.9.6)
+
+ゲーム、代替速度、UI、実績通知、ゲームプレビューの音量設定上限を200%に拡張。100%までの特性と既定値、既存のリバーブ上限200%は維持します。100%超は線形増幅であり、音割れ・クリッピングの可能性があります。低い端末音量から試してください。開発者設定の仮想ディスプレイリフレッシュレートは1〜1000Hz（従来60〜1000Hz）。物理画面のHzや単純なFPSリミッターとは異なり、PSPのVBlankやゲーム動作に影響する実験機能です。ネットワーク速度制限・ハードコア時は60Hz未満を適用しません。通常は60Hzを推奨します。
+
+Volume sliders support up to 200% amplification (clipping possible); defaults remain unchanged. Virtual display refresh rate supports 1–1000Hz, subject to network/hardcore restrictions. This affects emulated timing, not the physical display. Device testing pending.
 
 ## Android版の3種類 / Android editions
 
@@ -50,11 +64,15 @@ Androidの環境管理ツールにZIP方式を追加。既存のフォルダ形�
 | NormalOptimized | PPSSPP Extend | org.ppsspp.extend.optimized | なし |
 | NormalOptimizedFullAccess | PPSSPP Extend Full Access | org.ppsspp.extend.fullaccess | あり（任意） |
 
-既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5およびコード130000095は据え置き。GitHub Actionsの3種類のAPK検査と実機共存テストは未実施です。
+既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。実機共存テストとv0.9.6のビルドは未確認です。
 
 ## 公開用ビルド / Release build
 
-Manual Generate Android APK で任意のNormal系ビルドと fullSource=true を選ぶと、同一Actions実行・同一コミットからAPKと依存ソース込みZIP、SOURCE-INFO.txt、SHA256SUMS.txtを別々のArtifactsに生成します。ソースは再帰サブモジュールと全追跡ファイルを含め、Git履歴・ビルド環境は含めません。実機確認後、APKと対応ソースを同一コミットの extend-v0.9.5 タグのPre-releaseに添付します。日英ノートの原案は [RELEASE_NOTES_0.9.5.md](RELEASE_NOTES_0.9.5.md)。公開は手動です。依存ライセンス等の最終確認は別途必要です。
+Manual Generate Android APK で任意のNormal系ビルドと fullSource=true を選ぶと、同一Actions実行・同一コミットからAPKと依存ソース込みZIP、SOURCE-INFO.txt、SHA256SUMS.txtを別々のArtifactsに生成します。ソースは再帰サブモジュールと全追跡ファイルを含め、Git履歴・ビルド環境は含めません。v0.9.6からは Actions → **Prepare Extend Android release draft** → Run workflow で3種類のAPK、完全ソースZIP、SOURCE-INFO.txt、全APKを含むSHA256SUMS.txtを同一コミットから生成・検証し、`EXPERIMENTAL_VERSION.txt` と `RELEASE_NOTES_<version>.md` に基づくPre-releaseのドラフトを作成します。既存のタグ・リリースを置き換えず、自動公開しません。ドラフトで添付物・署名・ライセンス・実機結果を確認してから手動でPublish releaseを押してください。失敗時は公開せず、ドラフトの有無を確認してから全ジョブを再実行してください（異なる実行attemptの成果物は混ぜません）。既存の手動APK Workflowも維持します。
+
+Run **Prepare Extend Android release draft** for all three APKs and matching source, checksums and an unpublished pre-release draft. Review on GitHub Releases, then publish manually. Existing releases/tags are protected from replacement. No automatic public release.
+
+日英ノート / Release notes: [v0.9.6](RELEASE_NOTES_0.9.6.md) / [v0.9.5](RELEASE_NOTES_0.9.5.md).
 
 ## 主な独自機能 / Features
 
@@ -132,7 +150,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「PPSSPP Extendについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.5は130000095（v0.9.4の130000094より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.6は130000096（v0.9.5の130000095より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 

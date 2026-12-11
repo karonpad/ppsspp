@@ -724,7 +724,7 @@ void __AudioUpdate(bool resetRecording) {
 	audioMixing = false;
 
 	if (g_Config.bEnableSound) {
-		float multiplier = Volume100ToMultiplier(std::clamp(g_Config.iGameVolume, 0, VOLUMEHI_FULL));
+		float multiplier = Volume100ToMultiplier(std::clamp(g_Config.iGameVolume, VOLUME_OFF, VOLUMEHI_BOOST_MAX));
 		if (PSP_CoreParameter().fpsLimit != FPSLimit::NORMAL || PSP_CoreParameter().fastForward) {
 			if (g_Config.iAltSpeedVolume != -1) {
 				// Multiply in the alt speed volume instead of replacing like before.

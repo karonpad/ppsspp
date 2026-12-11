@@ -2,6 +2,14 @@
 
 独自開発ブランチ `experimental-vsh` の変更履歴です。本家のバージョン番号・更新履歴とは別に管理します。以下のバージョンは独自機能の開発上の区分であり、GitタグやAPKの正式リリースを示すものではありません。
 
+## v0.9.6 — External snapshots, extended settings and release drafts
+
+- フォルダ／ZIPバックアップの保存先を選択。復元は外部ZIPまたは完了済みバックアップフォルダを直接選択し、展開先を独立して指定可能。従来保管庫・V1/V2互換を維持。
+- 管理対象PSPツリーへの出力、フォルダ復元元内への展開、安全性を確認できないフォルダを拒否。既存環境への上書きなし。
+- ゲーム・代替速度・UI・実績・プレビュー音量の上限200%。100%既定値は変更なし。仮想ディスプレイリフレッシュレート1〜1000Hz。ネットワーク速度制限・ハードコア時は最低60Hz。低Hz時のFPS集計のゼロ除算を防止。
+- Prepare Extend Android release draft Workflow：3エディションを同一コミットから並列ビルド、再帰サブモジュール込みソース、全配布物のSHA256、未公開のPre-releaseドラフトを生成。既存タグ・リリースを上書きしない。
+- Androidバージョンコード130000096。v0.9.5は公開済み。v0.9.6のビルド・実機・ドラフト生成検証は未実施。
+
 ## v0.9.5 — Selective snapshots / preview candidate
 
 - NormalDebug（既存ID維持）、NormalOptimized、NormalOptimizedFullAccessを独立したアプリID・表示名に分離。FullAccessはOptimizedの設定を継承し任意の全ファイルアクセス権限を宣言。ActionsでID・表示名・版番号・権限・debuggableを検査。版番号・コード据え置き。実ビルド・共存未検証。
