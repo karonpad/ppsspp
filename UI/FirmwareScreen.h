@@ -62,6 +62,7 @@ private:
 	void RenameSlot(bool memstick);
 	void SwitchMemstickSlot(int slot);
 	void ChooseMemstickCopy();
+	void ChooseEnvironmentBackup(bool restore);
 	void ChooseCombo();
 	void EditCombo(bool renameOnly);
 	void EditComboNumber(int id, bool renameOnly, bool requireExisting);

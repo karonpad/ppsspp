@@ -553,6 +553,9 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
 		mainButtons->Add(new Choice(mm->T("ExperimentalAbout", "About PPSSPP Extend")))->OnClick.Add([this](UI::EventParams &) {
 			screenManager()->push(new ExperimentalAboutScreen());
 		});
+		mainButtons->Add(new Choice(mm->T("ExperimentalRestartDiagnosticMenu", "Restart diagnostics")))->OnClick.Add([this](UI::EventParams &) {
+			screenManager()->push(new ExperimentalRestartDiagnosticScreen());
+		});
 		mainButtons->Add(new Choice(mm->T("About PPSSPP")))->OnClick.Handle(this, &MainScreen::OnCredits);
 		mainButtons->Add(new Choice(mm->T("www.ppsspp.org")))->OnClick.Handle(this, &MainScreen::OnPPSSPPOrg);
 

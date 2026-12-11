@@ -629,9 +629,11 @@ void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
 	add(mm->T("ExperimentalAboutRun", "GitHub Actions run"), EXPERIMENTAL_CI_RUN);
 	add(mm->T("ExperimentalAboutDirty", "Modified tracked files at configuration"), EXPERIMENTAL_SOURCE_DIRTY);
 	add(mm->T("ExperimentalAboutLicense", "License"), "GPL-2.0-or-later");
-	add(mm->T("ExperimentalAboutRestartDiagnostic", "Last game combo restart diagnostic"), GetExperimentalRestartDiagnostic());
 
 	ChoiceGroup *links = groups->Add(new ChoiceGroup());
+	links->Add(new Choice(mm->T("ExperimentalRestartDiagnosticMenu", "Restart diagnostics")))->OnClick.Add([this](UI::EventParams &) {
+		screenManager()->push(new ExperimentalRestartDiagnosticScreen());
+	});
 	if (System_GetPropertyBool(SYSPROP_CAN_LAUNCH_URL)) {
 		links->Add(new Choice("GitHub - karonpad/ppsspp", ImageID("I_LINK_OUT")))->OnClick.Add([](UI::EventParams &) {
 			System_LaunchUrl(LaunchUrlType::BROWSER_URL, "https://github.com/karonpad/ppsspp");
@@ -652,6 +654,31 @@ void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
 		screenManager()->push(new CreditsScreen());
 	});
 	heading->Add(new TextView("Based on PPSSPP by Henrik Rydgard and contributors.", ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+}
+
+std::string_view ExperimentalRestartDiagnosticScreen::GetTitle() const {
+	return GetI18NCategory(I18NCat::MAINMENU)->T("ExperimentalRestartDiagnosticMenu", "Restart diagnostics");
+}
+void ExperimentalRestartDiagnosticScreen::CreateDialogViews(UI::ViewGroup *parent) {
+	using namespace UI;
+	auto mm = GetI18NCategory(I18NCat::MAINMENU);
+	ChoiceGroupList *groups = parent->Add(new ChoiceGroupList());
+	ChoiceGroup *info = groups->Add(new ChoiceGroup(mm->T("ExperimentalAboutRestartDiagnostic", "Last game combo restart diagnostic")));
+	const std::string diagnostic = GetExperimentalRestartDiagnostic();
+	info->Add(new TextView(diagnostic, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+	info->Add(new TextView(mm->T("ExperimentalRestartDiagnosticHint", "Diagnostics are kept only in this process. This verifies environment switching and the launch request, not gameplay."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+	ChoiceGroup *actions = groups->Add(new ChoiceGroup());
+	actions->Add(new Choice(mm->T("ExperimentalRestartDiagnosticCopy", "Copy diagnostic")))->OnClick.Add([diagnostic](UI::EventParams &) {
+		System_CopyStringToClipboard(diagnostic);
+	});
+	if (System_GetPropertyBool(SYSPROP_SUPPORTS_SHARE_TEXT)) {
+		actions->Add(new Choice(mm->T("ExperimentalRestartDiagnosticShare", "Share diagnostic"), ImageID("I_SHARE")))->OnClick.Add([diagnostic](UI::EventParams &) {
+			System_ShareText("PPSSPP Extend v" EXPERIMENTAL_REVISION "\n" + diagnostic);
+		});
+	}
+	actions->Add(new Choice(mm->T("ExperimentalRestartDiagnosticRefresh", "Refresh diagnostic")))->OnClick.Add([this](UI::EventParams &) {
+		RecreateViews();
+	});
 }
 
 std::string_view CreditsScreen::GetTitle() const {

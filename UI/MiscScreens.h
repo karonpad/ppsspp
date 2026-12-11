@@ -133,6 +133,14 @@ public:
 	const char *tag() const override { return "ExperimentalAbout"; }
 };
 
+class ExperimentalRestartDiagnosticScreen : public UISimpleBaseDialogScreen {
+public:
+	ExperimentalRestartDiagnosticScreen() : UISimpleBaseDialogScreen(Path(), SimpleDialogFlags::ContentsCanScroll) {}
+	std::string_view GetTitle() const override;
+	void CreateDialogViews(UI::ViewGroup *parent) override;
+	const char *tag() const override { return "ExperimentalRestartDiagnostic"; }
+};
+
 class CreditsScreen : public UISimpleBaseDialogScreen {
 public:
 	CreditsScreen() : UISimpleBaseDialogScreen(Path(), SimpleDialogFlags::Default) {}

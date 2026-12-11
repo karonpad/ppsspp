@@ -50,6 +50,7 @@
 #include "UI/GameInfoCache.h"
 #include "UI/InstallUpdateScreen.h"
 #include "UI/MiscViews.h"
+#include "UI/MiscScreens.h"
 
 std::string_view FirmwareScreen::GetTitle() const {
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
@@ -299,6 +300,16 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(combos, sy->T("ExperimentalRenameCombo", "Rename combo"), [this]() { EditCombo(true); });
 	addSlotAction(combos, sy->T("ExperimentalDeleteCombo", "Delete combo"), [this]() { RemoveCombo(); });
 
+	ChoiceGroup *tools = groups->Add(new ChoiceGroup(sy->T("ExperimentalEnvironmentTools", "Environment tools")));
+	tools->Add(new Choice(GetI18NCategory(I18NCat::MAINMENU)->T("ExperimentalRestartDiagnosticMenu", "Restart diagnostics")))->OnClick.Add([this](UI::EventParams &) {
+		screenManager()->push(new ExperimentalRestartDiagnosticScreen());
+	});
+#if defined(__ANDROID__)
+	if (ExperimentalUsersAvailable()) {
+		addSlotAction(tools, sy->T("ExperimentalEnvironmentBackup", "Back up all PSP environments"), [this]() { ChooseEnvironmentBackup(false); });
+		addSlotAction(tools, sy->T("ExperimentalEnvironmentRestore", "Restore to a new folder"), [this]() { ChooseEnvironmentBackup(true); });
+	}
+#endif
 	ChoiceGroup *limitGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalSlotLimits", "Slot limits")));
 	if (ExperimentalUsersAvailable()) {
 		const std::string title(sy->T("ExperimentalPSPUserLimit", "PSP user creation limit"));
@@ -942,7 +953,241 @@ private:
 	std::string status_;
 };
 
+
+#if defined(__ANDROID__)
+// Directory snapshots, deliberately not in-place restore. The bank is excluded
+// from snapshots, so a backup cannot recursively copy its own destination.
+static constexpr const char *kEnvironmentBackupBank = "EXTEND-BACKUPS";
+static constexpr const char *kEnvironmentBackupMarker = "EXTEND-COMPLETE.txt";
+struct EnvironmentBackupResult {
+	Path output;
+	std::string error;
+};
+static bool EnvironmentBackupName(std::string_view name) {
+	if (name.size() != 11 || name.substr(0, 7) != "backup-")
+		return false;
+	for (char c : name.substr(7))
+		if (c < '0' || c > '9')
+			return false;
+	return true;
+}
+static bool ReadEnvironmentBackup(const Path &container, std::string *layout) {
+	const Path marker = container / kEnvironmentBackupMarker;
+	File::FileInfo info;
+	std::string value;
+	if (!MSCopySafeExisting(container, true) || !MSCopySafeExisting(marker, false) ||
+		!File::GetFileInfo(marker, &info) || info.size > 64 ||
+		!File::ReadBinaryFileToString(marker, &value))
+		return false;
+	if (value == "EXTEND-BACKUP-V1:DATA\n")
+		*layout = "DATA";
+	else if (value == "EXTEND-BACKUP-V1:PSP\n")
+		*layout = "PSP";
+	else
+		return false;
+	const Path data = container / *layout;
+	return MSCopySafeExisting(data, true) && MSCopySafeExisting(GetPSPFolderOf(data), true);
+}
+static bool EnvironmentRootEntry(std::string_view name) {
+	return name == "PSP" || name == "PSP-USERS" || name == "ISO-SHARED" || name == "ISO-USER" || name == "ISO";
+}
+static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, bool restore) {
+	auto *r = new EnvironmentBackupResult();
+	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
+		r->error = "Configured PSP environment root is unavailable.";
+		return r;
+	}
+	const Path bank = root / kEnvironmentBackupBank;
+	if ((!File::Exists(bank) && !File::CreateDir(bank)) || !MSCopySafeExisting(bank, true)) {
+		r->error = "Cannot open backup bank.";
+		return r;
+	}
+	std::vector<File::FileInfo> existing;
+	if (!File::GetFilesInDir(bank, &existing, nullptr, File::GETFILES_GETHIDDEN)) {
+		r->error = "Cannot list backup bank.";
+		return r;
+	}
+	std::string layout = GetPSPFolderOf(root) == root ? "PSP" : "DATA";
+	Path from = root;
+	if (restore) {
+		if (backup.NavigateUp() != bank || !EnvironmentBackupName(backup.GetFilename()) || !ReadEnvironmentBackup(backup, &layout)) {
+			r->error = "Incomplete or invalid backup.";
+			return r;
+		}
+		from = backup / layout;
+	}
+	Path container;
+	for (int i = 1; i <= 9999; ++i) {
+		const std::string name = StringFromFormat("%s-%04d", restore ? "restore" : "backup", i);
+		const Path candidate = bank / name;
+		if (File::Exists(candidate) || std::any_of(existing.begin(), existing.end(), [&](const File::FileInfo &entry) { return entry.name == name; }))
+			continue;
+		container = candidate;
+		break;
+	}
+	if (container.empty() || !File::CreateDir(container) || !MSCopySafeExisting(container, true)) {
+		r->error = "Cannot allocate a new snapshot directory.";
+		return r;
+	}
+	const Path target = container / layout;
+	r->output = target;
+	if (File::Exists(target) || !File::CreateDir(target) || !MSCopySafeExisting(target, true)) {
+		r->error = "Cannot create snapshot data directory.";
+		return r;
+	}
+	std::vector<File::FileInfo> entries;
+	if (!File::GetFilesInDir(from, &entries, nullptr, File::GETFILES_GETHIDDEN)) {
+		r->error = "Cannot list source root.";
+		return r;
+	}
+	// For a storage root not named PSP, copy only managed top-level directories.
+	// A root named PSP already contains the PSP directory's contents.
+	bool foundPSP = false;
+	for (const auto &entry : entries) {
+		if (!IsSafePathComponent(entry.name)) {
+			r->error = "Unsafe source entry.";
+			return r;
+		}
+		if (entry.name == kEnvironmentBackupBank)
+			continue;
+		if (layout == "DATA" && !EnvironmentRootEntry(entry.name))
+			continue;
+		if (entry.name == "PSP" && entry.isDirectory)
+			foundPSP = true;
+		if (!MSCopyEntry(from / entry.name, target / entry.name, entry, 0)) {
+			r->error = "Copy or size verification failed: " + entry.name;
+			return r;
+		}
+	}
+	if (layout == "DATA" && !foundPSP) {
+		r->error = "PSP directory was missing from source listing.";
+		return r;
+	}
+	// Publish only after every listed file has copied and passed the size check.
+	// No existing snapshot or active environment is removed or overwritten.
+	const std::string marker = std::string(restore ? "EXTEND-RESTORE-V1:" : "EXTEND-BACKUP-V1:") + layout + "\n";
+	const Path complete = container / kEnvironmentBackupMarker;
+	std::string readBack;
+	if (File::Exists(complete) || !File::WriteDataToFile(false, marker.data(), marker.size(), complete) ||
+		!File::ReadBinaryFileToString(complete, &readBack) || readBack != marker)
+		r->error = "Cannot write completion marker.";
+	return r;
+}
+class EnvironmentBackupPopup : public UI::PopupScreen {
+public:
+	EnvironmentBackupPopup(const Path &root, const Path &backup, bool restore)
+		: UI::PopupScreen(T(I18NCat::SYSTEM, restore ? "ExperimentalEnvironmentRestore" : "ExperimentalEnvironmentBackup"), T(I18NCat::DIALOG, "OK")),
+		  root_(root), backup_(backup), restore_(restore) {}
+	const char *tag() const override { return "ExtendEnvironmentBackup"; }
+	~EnvironmentBackupPopup() override {
+		if (task_) {
+			delete task_->BlockUntilReady();
+			delete task_;
+		}
+	}
+	void CreatePopupContents(UI::ViewGroup *parent) override {
+		using namespace UI;
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		if (task_) {
+			parent->Add(new TextView(sy->T("ExperimentalBackupRunning", "Copying files. Keep the app open."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		} else if (finished_) {
+			parent->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		} else {
+			parent->Add(new TextView(sy->T(restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint"), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			if (restore_)
+				parent->Add(new TextView(backup_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			parent->Add(new Choice(sy->T("ExperimentalBackupStart", "Start")))->OnClick.Add([this](UI::EventParams &) {
+				if (task_ || finished_ || PSP_IsInited() || GetExperimentalUserPath(1) != root_)
+					return;
+				if (!restore_ && !g_Config.Save("Extend environment backup")) {
+					status_ = "Cannot save current settings; backup not started.";
+					finished_ = true;
+					RecreateViews();
+					return;
+				}
+				task_ = Promise<EnvironmentBackupResult *>::Spawn(&g_threadManager,
+					[root = root_, backup = backup_, restore = restore_]() { return RunEnvironmentBackup(root, backup, restore); },
+					TaskType::IO_BLOCKING, TaskPriority::NORMAL);
+				RecreateViews();
+			});
+		}
+	}
+protected:
+	bool CanComplete(DialogResult) override { return task_ == nullptr; }
+	void update() override {
+		UI::PopupScreen::update();
+		if (!task_)
+			return;
+		auto *result = task_->Poll();
+		if (!result)
+			return;
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		status_ = std::string(sy->T(result->error.empty() ? (restore_ ? "ExperimentalRestoreDone" : "ExperimentalBackupDone") : "ExperimentalBackupFailed"));
+		if (!result->error.empty())
+			status_ += "\n" + result->error;
+		if (!result->output.empty())
+			status_ += "\n" + result->output.ToVisualString();
+		delete result;
+		delete task_;
+		task_ = nullptr;
+		finished_ = true;
+		RecreateViews();
+	}
+private:
+	Path root_;
+	Path backup_;
+	bool restore_;
+	bool finished_ = false;
+	Promise<EnvironmentBackupResult *> *task_ = nullptr;
+	std::string status_;
+};
+#endif
 }  // namespace
+
+void FirmwareScreen::ChooseEnvironmentBackup(bool restore) {
+#if defined(__ANDROID__)
+	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
+		return;
+	const Path root = GetExperimentalUserPath(1);
+	if (root.empty() || !MSCopySafeExisting(root, true))
+		return;
+	if (!restore) {
+		screenManager()->push(new EnvironmentBackupPopup(root, Path(), false));
+		return;
+	}
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const Path bank = root / kEnvironmentBackupBank;
+	std::vector<File::FileInfo> entries;
+	std::vector<Path> backups;
+	std::vector<std::string> labels;
+	if (MSCopySafeExisting(bank, true) && File::GetFilesInDir(bank, &entries, nullptr, File::GETFILES_GETHIDDEN)) {
+		std::sort(entries.begin(), entries.end(), [](const File::FileInfo &a, const File::FileInfo &b) { return a.name > b.name; });
+		for (const auto &entry : entries) {
+			if (!entry.isDirectory || !EnvironmentBackupName(entry.name))
+				continue;
+			const Path backup = bank / entry.name;
+			std::string layout;
+			if (ReadEnvironmentBackup(backup, &layout)) {
+				backups.push_back(backup);
+				labels.push_back(entry.name);
+			}
+		}
+	}
+	if (backups.empty()) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalNoBackups", "No completed backups found"), 4.0f);
+		return;
+	}
+	ShowExperimentalChoice(screenManager(), sy->T("ExperimentalEnvironmentRestore", "Restore to a new folder"), labels, -1,
+		[this, root, backups](int index) {
+			if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root ||
+				index < 0 || index >= (int)backups.size())
+				return;
+			screenManager()->push(new EnvironmentBackupPopup(root, backups[index], true));
+		});
+#else
+	(void)restore;
+#endif
+}
 
 void FirmwareScreen::ChooseMemstickCopy() {
 	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
