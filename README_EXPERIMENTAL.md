@@ -5,13 +5,13 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh-2.0`
-- 独自機能のバージョン / Experimental revision: **v0.9.4**（ZIPバックアップ・復元、ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.9.5**（選択バックアップ・公開候補 / preview candidate, testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
 ## 本家2.0との統合 / Upstream 2.0 integration
 
-本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は独立アプリID org.ppsspp.extend のため別アプリとしてインストールされます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。2.0統合後のビルドと動作は未検証です。
+本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は独立アプリID org.ppsspp.extend のため別アプリとしてインストールされます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。v0.9.4までAndroid NormalDebugの主要機能は実機成功報告あり。v0.9.5は未検証です。
 
 ## ゲーム別コンビ再起動診断 / Combo restart diagnostic
 
@@ -35,6 +35,12 @@ Android専用。ゲームを終了し、設定 → システム → PSPファー
 Androidの環境管理ツールにZIP方式を追加。既存のフォルダ形式は維持します。全管理環境を標準ZIP（libzip、ISO/CSO/CHD等は無圧縮、それ以外はDeflateレベル3）にまとめ、保管庫 EXTEND-BACKUPS/backup-NNNN.zip に保存します。アプリ専用のネイティブ保存領域に一時ZIPを作成し、構造・項目・サイズを確認してから保管庫にコピー、バイト照合後に反映します。通常時に一時ZIPは削除します。端末内でZIP約2個分の空き容量が必要です。強制終了時は一時ファイルが残ることがあります。暗号化なし。読み書きは分割し、ZIP全体をRAMに展開しません。
 
 復元は保管庫に置いた backup-NNNN.zip のみ選択可能です。Extendのマーカー、階層、名前の重複、危険なパス、シンボリックリンク等の属性、暗号化、上限（25万項目・展開総量1TiB・深さ65）を事前確認し、新規restore-NNNN/DATAまたはPSPへ展開。各ファイルをEOFまで読みCRC・サイズを確認し、完了マーカーを作成します。現在の環境・ZIPは変更しません。途中失敗時は未完了フォルダが残る場合があります。外部ZIP一般の展開機能ではありません。保存先は手動選択し、既存データ移動は選ばないでください。進捗容量は圧縮元読込量とZIP転送量などの累計で、最終ZIPサイズや全体百分率ではありません。ZIP作成時は構造・転送バイト照合を行い、全ファイルのCRC検証は復元時に行います。ビルド・実機未検証。
+
+## 選択バックアップ / Selective snapshots (v0.9.5)
+
+フォルダ・ZIPの両方式で、全ユーザー・全メモステ共通の7カテゴリ（NAND、GAME、SAVEDATA、PPSSPP_STATE、共通ISO、ユーザーISO、メモステISO）を選択できます。初期状態は全選択。ISO一括除外も可能。設定・管理情報・その他の既存管理データは常に保持します。個別ファイルやユーザー単位の選択ではありません。既知の管理階層だけに除外を適用します。外部パスは従来通り対象外。除外したデータは復元されず、コンビや起動の互換性は保証されません。
+
+全選択は従来V1、部分バックアップはV2マーカーに選択マスクを保存します。v0.9.5以降で復元でき、従来のV1も復元可能です。復元完了時に除外カテゴリを表示。既存環境への上書きなし。復元フォルダを稼働環境にした場合は親フォルダを削除しないでください。v0.9.4のZIPバックアップ・復元・環境切り替え・ゲーム内読込は実機成功報告あり。v0.9.5は未検証です。
 
 ## 主な独自機能 / Features
 
@@ -112,7 +118,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「PPSSPP Extendについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.4は130000094（v0.9.3の130000093より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.5は130000095（v0.9.4の130000094より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 

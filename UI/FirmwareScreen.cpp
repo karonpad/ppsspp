@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -1489,7 +1490,85 @@ private:
 // from snapshots, so a backup cannot recursively copy its own destination.
 static constexpr const char *kEnvironmentBackupBank = "EXTEND-BACKUPS";
 static constexpr const char *kEnvironmentBackupMarker = "EXTEND-COMPLETE.txt";
+enum BackupCategory { BackupNand, BackupGame, BackupSave, BackupState, BackupSharedISO, BackupUserISO, BackupMSISO, BackupCategoryCount };
+static constexpr unsigned kBackupAll = (1u << BackupCategoryCount) - 1;
+enum class BackupNode { Root, RootPSP, UserBank, UserRoot, PSP, SlotBank, SlotRoot, Other };
+static bool BackupNumbered(std::string_view name, std::string_view prefix) {
+	return name.size() == prefix.size() + 3 && name.substr(0, prefix.size()) == prefix &&
+		ParseExperimentalSlot(name.substr(prefix.size())) > 0;
+}
+static BackupNode BackupChild(BackupNode parent, std::string_view name) {
+	if ((parent == BackupNode::Root || parent == BackupNode::RootPSP) && name == "PSP-USERS")
+		return BackupNode::UserBank;
+	if (parent == BackupNode::UserBank && BackupNumbered(name, "PSP-"))
+		return BackupNode::UserRoot;
+	if ((parent == BackupNode::Root || parent == BackupNode::UserRoot || parent == BackupNode::SlotRoot) && name == "PSP")
+		return BackupNode::PSP;
+	if ((parent == BackupNode::PSP || parent == BackupNode::RootPSP) && name == "MEMSTICK-SLOTS")
+		return BackupNode::SlotBank;
+	if (parent == BackupNode::SlotBank && BackupNumbered(name, "slot-"))
+		return BackupNode::SlotRoot;
+	return BackupNode::Other;
+}
+static bool BackupIncludes(BackupNode parent, std::string_view name, unsigned mask) {
+	const bool root = parent == BackupNode::Root || parent == BackupNode::RootPSP;
+	const bool user = root || parent == BackupNode::UserRoot;
+	const bool psp = parent == BackupNode::PSP || parent == BackupNode::RootPSP;
+	if ((user || parent == BackupNode::SlotRoot) && name == kEnvironmentBackupBank)
+		return false;
+	int category = -1;
+	if (root && name == "ISO-SHARED")
+		category = BackupSharedISO;
+	else if (user && name == "ISO-USER")
+		category = BackupUserISO;
+	else if ((user || parent == BackupNode::SlotRoot) && name == "ISO")
+		category = BackupMSISO;
+	else if (psp && (name == "NAND" || name == "NAND-SLOTS"))
+		category = BackupNand;
+	else if (psp && name == "GAME")
+		category = BackupGame;
+	else if (psp && name == "SAVEDATA")
+		category = BackupSave;
+	else if (psp && name == "PPSSPP_STATE")
+		category = BackupState;
+	return category < 0 || (mask & (1u << category)) != 0;
+}
+static BackupNode BackupRootNode(const std::string &layout) {
+	return layout == "DATA" ? BackupNode::Root : BackupNode::RootPSP;
+}
+static std::string BackupMarker(const char *kind, const std::string &layout, unsigned mask) {
+	if (mask == kBackupAll)
+		return std::string("EXTEND-") + kind + "-V1:" + layout + "\n";
+	return std::string("EXTEND-") + kind + "-V2:" + layout + ":" + std::to_string(mask) + "\n";
+}
+static bool ParseBackupMarker(const std::string &value, const char *kind, std::string *layout, unsigned *mask) {
+	for (const char *candidate : {"DATA", "PSP"}) {
+		if (value == BackupMarker(kind, candidate, kBackupAll)) {
+			*layout = candidate;
+			*mask = kBackupAll;
+			return true;
+		}
+		const std::string prefix = std::string("EXTEND-") + kind + "-V2:" + candidate + ":";
+		if (value.compare(0, prefix.size(), prefix) != 0 || value.size() <= prefix.size() + 1 || value.back() != '\n')
+			continue;
+		unsigned parsed = 0;
+		for (size_t i = prefix.size(); i + 1 < value.size(); ++i) {
+			if (value[i] < '0' || value[i] > '9' || parsed > kBackupAll)
+				return false;
+			parsed = parsed * 10 + (value[i] - '0');
+		}
+		if (parsed >= kBackupAll || value != BackupMarker(kind, candidate, parsed))
+			return false;
+		*layout = candidate;
+		*mask = parsed;
+		return true;
+	}
+	return false;
+}
+static const char *const kBackupKeys[] = {"ExperimentalBackupNand", "ExperimentalBackupGame", "ExperimentalBackupSave", "ExperimentalBackupState", "ExperimentalBackupSharedISO", "ExperimentalBackupUserISO", "ExperimentalBackupMSISO"};
+static const char *const kBackupLabels[] = {"NAND / firmware", "Homebrew / PSP GAME", "Save data", "Save states", "Shared ISO", "User ISO", "Memory Stick ISO"};
 struct EnvironmentBackupResult {
+	unsigned mask = kBackupAll;
 	Path output;
 	std::string error;
 };
@@ -1501,7 +1580,7 @@ static bool EnvironmentBackupName(std::string_view name) {
 			return false;
 	return true;
 }
-static bool ReadEnvironmentBackup(const Path &container, std::string *layout) {
+static bool ReadEnvironmentBackup(const Path &container, std::string *layout, unsigned *mask) {
 	const Path marker = container / kEnvironmentBackupMarker;
 	File::FileInfo info;
 	std::string value;
@@ -1509,11 +1588,7 @@ static bool ReadEnvironmentBackup(const Path &container, std::string *layout) {
 		!File::GetFileInfo(marker, &info) || info.size > 64 ||
 		!File::ReadBinaryFileToString(marker, &value))
 		return false;
-	if (value == "EXTEND-BACKUP-V1:DATA\n")
-		*layout = "DATA";
-	else if (value == "EXTEND-BACKUP-V1:PSP\n")
-		*layout = "PSP";
-	else
+	if (!ParseBackupMarker(value, "BACKUP", layout, mask))
 		return false;
 	const Path data = container / *layout;
 	return MSCopySafeExisting(data, true) && MSCopySafeExisting(GetPSPFolderOf(data), true);
@@ -1521,7 +1596,32 @@ static bool ReadEnvironmentBackup(const Path &container, std::string *layout) {
 static bool EnvironmentRootEntry(std::string_view name) {
 	return name == "PSP" || name == "PSP-USERS" || name == "ISO-SHARED" || name == "ISO-USER" || name == "ISO";
 }
-static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, bool restore, CopyProgress *progress) {
+static bool BackupCopyEntry(const Path &from, const Path &to, const File::FileInfo &info, int depth,
+	CopyProgress *progress, const std::string &relative, BackupNode node, unsigned mask, bool restore) {
+	if (depth > 64 || !MSCopySafeExisting(from, info.isDirectory) || File::Exists(to))
+		return false;
+	if (!info.isDirectory)
+		return MSCopyFile(from, to, info.size, progress, relative);
+	progress->Phase(CopyPhase::Directory, relative);
+	if (!File::CreateDir(to) || !MSCopySafeExisting(to, true))
+		return false;
+	std::vector<File::FileInfo> children;
+	progress->Phase(CopyPhase::Listing, relative);
+	if (!File::GetFilesInDir(from, &children, nullptr, File::GETFILES_GETHIDDEN))
+		return false;
+	for (const auto &child : children) {
+		if (!IsSafePathComponent(child.name))
+			return false;
+		if (!restore && !BackupIncludes(node, child.name, mask))
+			continue;
+		if (!BackupCopyEntry(from / child.name, to / child.name, child, depth + 1,
+			progress, relative + "/" + child.name, BackupChild(node, child.name), mask, restore))
+			return false;
+	}
+	progress->EntryDone(true);
+	return true;
+}
+static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, bool restore, CopyProgress *progress, unsigned mask) {
 	auto *r = new EnvironmentBackupResult();
 	progress->Phase(CopyPhase::Prepare);
 	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
@@ -1543,12 +1643,14 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 	std::string layout = GetPSPFolderOf(root) == root ? "PSP" : "DATA";
 	Path from = root;
 	if (restore) {
-		if (backup.NavigateUp() != bank || !EnvironmentBackupName(backup.GetFilename()) || !ReadEnvironmentBackup(backup, &layout)) {
+		if (backup.NavigateUp() != bank || !EnvironmentBackupName(backup.GetFilename()) || !ReadEnvironmentBackup(backup, &layout, &mask)) {
 			r->error = "Incomplete or invalid backup.";
 			return r;
 		}
 		from = backup / layout;
 	}
+	r->mask = mask;
+	const auto node = BackupRootNode(layout);
 	Path container;
 	for (int i = 1; i <= 9999; ++i) {
 		const std::string name = StringFromFormat("%s-%04d", restore ? "restore" : "backup", i);
@@ -1578,7 +1680,7 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 	// A root named PSP already contains the PSP directory's contents.
 	bool foundPSP = false;
 	progress->RootTotal((int)std::count_if(entries.begin(), entries.end(), [&](const File::FileInfo &entry) {
-		return entry.name != kEnvironmentBackupBank && (layout != "DATA" || EnvironmentRootEntry(entry.name));
+		return entry.name != kEnvironmentBackupBank && (layout != "DATA" || EnvironmentRootEntry(entry.name)) && (restore || BackupIncludes(node, entry.name, mask));
 	}));
 	for (const auto &entry : entries) {
 		if (!IsSafePathComponent(entry.name)) {
@@ -1589,9 +1691,11 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 			continue;
 		if (layout == "DATA" && !EnvironmentRootEntry(entry.name))
 			continue;
+		if (!restore && !BackupIncludes(node, entry.name, mask))
+			continue;
 		if (entry.name == "PSP" && entry.isDirectory)
 			foundPSP = true;
-		if (!MSCopyEntry(from / entry.name, target / entry.name, entry, 0, progress, entry.name)) {
+		if (!BackupCopyEntry(from / entry.name, target / entry.name, entry, 0, progress, entry.name, BackupChild(node, entry.name), mask, restore)) {
 			r->error = "Copy or size verification failed: " + entry.name;
 			return r;
 		}
@@ -1604,7 +1708,7 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 	// Publish only after every listed file has copied and passed the size check.
 	// No existing snapshot or active environment is removed or overwritten.
 	progress->Phase(CopyPhase::Finalize, kEnvironmentBackupMarker);
-	const std::string marker = std::string(restore ? "EXTEND-RESTORE-V1:" : "EXTEND-BACKUP-V1:") + layout + "\n";
+	const std::string marker = BackupMarker(restore ? "RESTORE" : "BACKUP", layout, mask);
 	const Path complete = container / kEnvironmentBackupMarker;
 	std::string readBack;
 	if (File::Exists(complete) || !File::WriteDataToFile(false, marker.data(), marker.size(), complete) ||
@@ -1634,7 +1738,7 @@ static bool ExtendZipName(std::string_view name) {
 	return true;
 }
 static bool ExtendZipCollect(const Path &dir, const std::string &prefix, bool top, bool dataLayout,
-	int depth, std::vector<ExtendZipEntry> &items, uint64_t &total, CopyProgress *progress) {
+	int depth, std::vector<ExtendZipEntry> &items, uint64_t &total, CopyProgress *progress, BackupNode node, unsigned mask) {
 	if (depth > 64 || !MSCopySafeExisting(dir, true))
 		return false;
 	progress->Phase(CopyPhase::Listing, prefix);
@@ -1643,7 +1747,7 @@ static bool ExtendZipCollect(const Path &dir, const std::string &prefix, bool to
 		return false;
 	std::map<std::string, bool> names;
 	for (const auto &entry : entries) {
-		if (top && (entry.name == kEnvironmentBackupBank || (dataLayout && !EnvironmentRootEntry(entry.name))))
+		if ((top && (entry.name == kEnvironmentBackupBank || (dataLayout && !EnvironmentRootEntry(entry.name)))) || !BackupIncludes(node, entry.name, mask))
 			continue;
 		if (!IsSafePathComponent(entry.name) || !names.emplace(entry.name, true).second)
 			return false;
@@ -1655,7 +1759,7 @@ static bool ExtendZipCollect(const Path &dir, const std::string &prefix, bool to
 			return false;
 		items.push_back({name, path, entry.size, entry.isDirectory, 0});
 		if (entry.isDirectory) {
-			if (!ExtendZipCollect(path, name, false, dataLayout, depth + 1, items, total, progress))
+			if (!ExtendZipCollect(path, name, false, dataLayout, depth + 1, items, total, progress, BackupChild(node, entry.name), mask))
 				return false;
 		} else {
 			if (entry.size > kZipMaxBytes - total)
@@ -1770,7 +1874,7 @@ struct ExtendZipTemp {
 		return true;
 	}
 };
-static bool ExtendZipReadMarker(zip_t *zip, zip_uint64_t index, uint64_t size, std::string *layout) {
+static bool ExtendZipReadMarker(zip_t *zip, zip_uint64_t index, uint64_t size, std::string *layout, unsigned *mask) {
 	if (size > 64)
 		return false;
 	zip_file_t *f = zip_fopen_index(zip, index, 0);
@@ -1784,15 +1888,9 @@ static bool ExtendZipReadMarker(zip_t *zip, zip_uint64_t index, uint64_t size, s
 	if (n != (zip_int64_t)size || end != 0 || close != 0)
 		return false;
 	const std::string value(buf, (size_t)n);
-	if (value == "EXTEND-ZIP-V1:DATA\n")
-		*layout = "DATA";
-	else if (value == "EXTEND-ZIP-V1:PSP\n")
-		*layout = "PSP";
-	else
-		return false;
-	return true;
+	return ParseBackupMarker(value, "ZIP", layout, mask);
 }
-static bool ExtendZipPreflight(zip_t *zip, std::string *layout, std::map<std::string, ExtendZipEntry> &items, CopyProgress *progress) {
+static bool ExtendZipPreflight(zip_t *zip, std::string *layout, std::map<std::string, ExtendZipEntry> &items, CopyProgress *progress, unsigned *mask) {
 	const auto count = zip_get_num_entries(zip, 0);
 	if (count <= 1 || (uint64_t)count > kZipMaxEntries + 1)
 		return false;
@@ -1819,7 +1917,7 @@ static bool ExtendZipPreflight(zip_t *zip, std::string *layout, std::map<std::st
 				return false;
 		}
 		if (name == kEnvironmentBackupMarker) {
-			if (marker || !ExtendZipReadMarker(zip, i, st.size, layout))
+			if (marker || !ExtendZipReadMarker(zip, i, st.size, layout, mask))
 				return false;
 			marker = true;
 			continue;
@@ -1925,7 +2023,7 @@ static bool ExtendZipExtractFile(zip_t *zip, const ExtendZipEntry &entry, const 
 	progress->EntryDone(false);
 	return true;
 }
-static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &backup, bool restore, const Path &tempBase, CopyProgress *progress) {
+static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &backup, bool restore, const Path &tempBase, CopyProgress *progress, unsigned mask) {
 	auto *r = new EnvironmentBackupResult();
 	progress->Phase(CopyPhase::Prepare);
 	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
@@ -1951,10 +2049,11 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 		std::string layout;
 		std::map<std::string, ExtendZipEntry> items;
 		progress->Phase(CopyPhase::Listing, backup.GetFilename());
-		if (!zip || !ExtendZipPreflight(zip.get(), &layout, items, progress)) {
+		if (!zip || !ExtendZipPreflight(zip.get(), &layout, items, progress, &mask)) {
 			r->error = "Invalid, unsupported or unsafe Extend ZIP (no files extracted).";
 			return r;
 		}
+		r->mask = mask;
 		Path container;
 		for (int i = 1; i <= 9999; ++i) {
 			const std::string name = StringFromFormat("restore-%04d", i);
@@ -1990,7 +2089,7 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 			progress->RootDone();
 		}
 		progress->Phase(CopyPhase::Finalize, kEnvironmentBackupMarker);
-		const std::string marker = "EXTEND-RESTORE-V1:" + layout + "\n";
+		const std::string marker = BackupMarker("RESTORE", layout, mask);
 		const Path complete = container / kEnvironmentBackupMarker;
 		std::string readBack;
 		if (File::Exists(complete) || !File::WriteDataToFile(false, marker.data(), marker.size(), complete) ||
@@ -1999,9 +2098,11 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 		return r;
 	}
 	const std::string layout = GetPSPFolderOf(root) == root ? "PSP" : "DATA";
+	r->mask = mask;
+	const std::string marker = BackupMarker("ZIP", layout, mask);
 	std::vector<ExtendZipEntry> items{{layout, root, 0, true, 0}};
 	uint64_t total = 0;
-	if (!ExtendZipCollect(root, layout, true, layout == "DATA", 0, items, total, progress) ||
+	if (!ExtendZipCollect(root, layout, true, layout == "DATA", 0, items, total, progress, BackupRootNode(layout), mask) ||
 		(layout == "DATA" && std::none_of(items.begin(), items.end(), [](const ExtendZipEntry &e) { return e.name == "DATA/PSP" && e.directory; }))) {
 		r->error = "Cannot enumerate complete managed tree, or ZIP safety limit exceeded.";
 		return r;
@@ -2057,9 +2158,8 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 			}
 		}
 	}
-	// Static storage avoids buffer ownership ambiguity on source allocation failure.
-	const char *marker = layout == "DATA" ? "EXTEND-ZIP-V1:DATA\n" : "EXTEND-ZIP-V1:PSP\n";
-	auto *markerSource = zip_source_buffer(zip.get(), marker, strlen(marker), 0);
+	// Marker storage was declared before zip, so it survives all error paths.
+	auto *markerSource = zip_source_buffer(zip.get(), marker.data(), marker.size(), 0);
 	if (!markerSource) {
 		r->error = "Cannot create ZIP marker.";
 		return r;
@@ -2079,10 +2179,11 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 	{
 		auto check = OpenExtendZip(temp.archive);
 		std::string checkedLayout;
+		unsigned checkedMask = kBackupAll;
 		std::map<std::string, ExtendZipEntry> checked;
 		progress->Phase(CopyPhase::Listing, name);
-		if (!check || !ExtendZipPreflight(check.get(), &checkedLayout, checked, progress) ||
-			checkedLayout != layout || checked.size() != items.size()) {
+		if (!check || !ExtendZipPreflight(check.get(), &checkedLayout, checked, progress, &checkedMask) ||
+			checkedLayout != layout || checkedMask != mask || checked.size() != items.size()) {
 			r->error = "Generated ZIP validation failed.";
 			return r;
 		}
@@ -2123,7 +2224,7 @@ class EnvironmentBackupPopup : public UI::PopupScreen {
 public:
 	EnvironmentBackupPopup(const Path &root, const Path &backup, bool restore, bool zip = false)
 		: UI::PopupScreen(T(I18NCat::SYSTEM, zip ? (restore ? "ExperimentalZipRestore" : "ExperimentalZipBackup") : (restore ? "ExperimentalEnvironmentRestore" : "ExperimentalEnvironmentBackup")), T(I18NCat::DIALOG, "OK")),
-		  root_(root), backup_(backup), restore_(restore), zip_(zip) {}
+		  root_(root), backup_(backup), restore_(restore), zip_(zip) { selected_.fill(true); }
 	const char *tag() const override { return "ExtendEnvironmentBackup"; }
 	~EnvironmentBackupPopup() override {
 		if (task_) {
@@ -2142,8 +2243,22 @@ public:
 			parent->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		} else {
 			parent->Add(new TextView(sy->T(zip_ ? (restore_ ? "ExperimentalZipRestoreHint" : "ExperimentalZipBackupHint") : (restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint")), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-			if (restore_)
+			if (restore_) {
 				parent->Add(new TextView(backup_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+				parent->Add(new TextView(sy->T("ExperimentalPartialRestoreHint", "Partial backups restore only included data. Check missing data before switching."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			} else {
+				parent->Add(new TextView(sy->T("ExperimentalBackupSelectHint", "Choose categories for all users and slots. Settings and other managed data are always included."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+				auto *actions = parent->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+				actions->Add(new Choice(sy->T("ExperimentalMSCopySelectAll", "Select all"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) { selected_.fill(true); });
+				actions->Add(new Choice(sy->T("ExperimentalBackupNoISO", "Exclude all ISO"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) {
+					selected_[BackupSharedISO] = selected_[BackupUserISO] = selected_[BackupMSISO] = false;
+				});
+				auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+				auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
+				for (int i = 0; i < BackupCategoryCount; ++i)
+					content->Add(new CheckBox(&selected_[i], sy->T(kBackupKeys[i], kBackupLabels[i])));
+				parent->Add(new TextView(sy->T("ExperimentalPartialBackupHint", "Excluded data is not restored. Boot and combo compatibility is not guaranteed for partial backups."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			}
 			parent->Add(new Choice(sy->T("ExperimentalBackupStart", "Start")))->OnClick.Add([this](UI::EventParams &) {
 				if (task_ || finished_ || PSP_IsInited() || GetExperimentalUserPath(1) != root_)
 					return;
@@ -2153,10 +2268,16 @@ public:
 					RecreateViews();
 					return;
 				}
+				if (!restore_)
+					SaveState::WaitForWorker();
+				unsigned mask = 0;
+				for (int i = 0; i < BackupCategoryCount; ++i)
+					if (selected_[i])
+						mask |= 1u << i;
 				progress_ = std::make_shared<CopyProgress>();
 				task_ = Promise<EnvironmentBackupResult *>::Spawn(&g_threadManager,
-					[root = root_, backup = backup_, restore = restore_, zip = zip_, tempBase = g_Config.internalDataDirectory, progress = progress_]() {
-						return zip ? RunEnvironmentZip(root, backup, restore, tempBase, progress.get()) : RunEnvironmentBackup(root, backup, restore, progress.get());
+					[root = root_, backup = backup_, restore = restore_, zip = zip_, tempBase = g_Config.internalDataDirectory, progress = progress_, mask]() {
+						return zip ? RunEnvironmentZip(root, backup, restore, tempBase, progress.get(), mask) : RunEnvironmentBackup(root, backup, restore, progress.get(), mask);
 					},
 					TaskType::IO_BLOCKING, TaskPriority::NORMAL);
 				RecreateViews();
@@ -2164,6 +2285,7 @@ public:
 		}
 	}
 protected:
+	bool FillVertical() const override { return !restore_ && !task_ && !finished_; }
 	bool CanComplete(DialogResult) override { return task_ == nullptr; }
 	void update() override {
 		UI::PopupScreen::update();
@@ -2180,6 +2302,12 @@ protected:
 		}
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 		status_ = std::string(sy->T(result->error.empty() ? (restore_ ? "ExperimentalRestoreDone" : "ExperimentalBackupDone") : "ExperimentalBackupFailed"));
+		if (result->error.empty() && result->mask != kBackupAll) {
+			status_ += "\n" + std::string(sy->T("ExperimentalPartialBackup", "Partial backup: excluded categories"));
+			for (int i = 0; i < BackupCategoryCount; ++i)
+				if (!(result->mask & (1u << i)))
+					status_ += "\n- " + std::string(sy->T(kBackupKeys[i], kBackupLabels[i]));
+		}
 		const auto finalProgress = progress_->Read();
 		if (zip_) {
 			status_ += "\n" + std::string(sy->T("ExperimentalZipBytes")) + ": " + CopySize(finalProgress.written);
@@ -2202,6 +2330,7 @@ private:
 	Path backup_;
 	bool restore_;
 	bool zip_;
+	std::array<bool, BackupCategoryCount> selected_{};
 	bool finished_ = false;
 	Promise<EnvironmentBackupResult *> *task_ = nullptr;
 	std::shared_ptr<CopyProgress> progress_;
@@ -2235,9 +2364,10 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore, bool zip) {
 				continue;
 			const Path backup = bank / entry.name;
 			std::string layout;
-			if (zip ? MSCopySafeExisting(backup, false) : ReadEnvironmentBackup(backup, &layout)) {
+			unsigned mask = kBackupAll;
+			if (zip ? MSCopySafeExisting(backup, false) : ReadEnvironmentBackup(backup, &layout, &mask)) {
 				backups.push_back(backup);
-				labels.push_back(entry.name);
+				labels.push_back(entry.name + (mask != kBackupAll ? " - " + std::string(sy->T("ExperimentalPartialLabel", "Partial")) : ""));
 			}
 		}
 	}
