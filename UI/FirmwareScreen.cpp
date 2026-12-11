@@ -4,6 +4,16 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <map>
+#include <cstdlib>
+#include <cerrno>
+#ifdef __ANDROID__
+#ifdef SHARED_LIBZIP
+#include <zip.h>
+#else
+#include "ext/libzip/zip.h"
+#endif
+#endif
 #if defined(__ANDROID__)
 #include <sys/stat.h>
 #endif
@@ -320,6 +330,8 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	if (ExperimentalUsersAvailable()) {
 		addSlotAction(tools, sy->T("ExperimentalEnvironmentBackup", "Back up all PSP environments"), [this]() { ChooseEnvironmentBackup(false); });
 		addSlotAction(tools, sy->T("ExperimentalEnvironmentRestore", "Restore to a new folder"), [this]() { ChooseEnvironmentBackup(true); });
+		addSlotAction(tools, sy->T("ExperimentalZipBackup", "Back up to ZIP"), [this]() { ChooseEnvironmentBackup(false, true); });
+		addSlotAction(tools, sy->T("ExperimentalZipRestore", "Restore ZIP to a new folder"), [this]() { ChooseEnvironmentBackup(true, true); });
 	}
 #endif
 	ChoiceGroup *limitGroup = groups->Add(new ChoiceGroup(sy->T("ExperimentalSlotLimits", "Slot limits")));
@@ -780,7 +792,7 @@ static bool MSCopySafeExisting(const Path &path, bool directory) {
 #endif
 }
 // The worker publishes snapshots; the UI never reads mutable worker fields directly.
-enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize, Publish, Skip, Compare, Remove };
+enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize, Publish, Skip, Compare, Remove, ZipCompress, ZipExtract, ZipPublish };
 using CopyClock = std::chrono::steady_clock;
 struct CopyProgressSnapshot {
 	CopyPhase phase = CopyPhase::Prepare;
@@ -935,23 +947,26 @@ static const char *CopyPhaseKey(CopyPhase phase) {
 	case CopyPhase::Skip: return "ExperimentalMSCopyPhaseSkip";
 	case CopyPhase::Compare: return "ExperimentalMSMoveCompare";
 	case CopyPhase::Remove: return "ExperimentalMSMoveRemove";
+	case CopyPhase::ZipCompress: return "ExperimentalZipCompress";
+	case CopyPhase::ZipExtract: return "ExperimentalZipExtract";
+	case CopyPhase::ZipPublish: return "ExperimentalZipPublish";
 	}
 	return "ExperimentalBackupPhasePrepare";
 }
-static std::string EnvironmentProgressText(const CopyProgressSnapshot &p, bool selectedCopy = false) {
+static std::string EnvironmentProgressText(const CopyProgressSnapshot &p, bool selectedCopy = false, bool zip = false) {
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
 	const auto now = CopyClock::now();
 	const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - p.started).count();
 	const auto idle = std::chrono::duration_cast<std::chrono::seconds>(now - p.last).count();
 	std::string out(sy->T(CopyPhaseKey(p.phase)));
 	out += "\n" + (p.path.empty() ? std::string("-") : p.path);
-	if (p.phase == CopyPhase::File || p.phase == CopyPhase::Verify) {
+	if (p.phase == CopyPhase::File || p.phase == CopyPhase::Verify || p.phase == CopyPhase::ZipCompress || p.phase == CopyPhase::ZipExtract) {
 		out += "\n" + std::string(sy->T("ExperimentalBackupCurrentFile")) + ": " + CopySize(p.current) + " / " + CopySize(p.expected);
 		if (p.expected)
 			out += StringFromFormat(" (%.1f%%)", std::min(100.0, 100.0 * (double)p.current / (double)p.expected));
 	}
-	out += "\n" + std::string(sy->T(selectedCopy ? "ExperimentalMSCopyProcessed" : "ExperimentalBackupRootProgress")) + StringFromFormat(": %d / %d", p.rootsDone, p.rootsTotal);
-	out += "\n" + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(p.written);
+	out += "\n" + std::string(sy->T(zip ? "ExperimentalZipEntries" : (selectedCopy ? "ExperimentalMSCopyProcessed" : "ExperimentalBackupRootProgress"))) + StringFromFormat(": %d / %d", p.rootsDone, p.rootsTotal);
+	out += "\n" + std::string(sy->T(zip ? "ExperimentalZipBytes" : "ExperimentalBackupWritten")) + ": " + CopySize(p.written);
 	out += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)p.files);
 	out += "\n" + std::string(sy->T("ExperimentalBackupCompletedDirectories")) + StringFromFormat(": %llu", (unsigned long long)p.directories);
 	out += "\n" + std::string(sy->T("ExperimentalBackupElapsed")) + StringFromFormat(": %lld s", (long long)elapsed);
@@ -1300,7 +1315,7 @@ class MSCopyPopup : public UI::PopupScreen {
 public:
 	MSCopyPopup(const Path &source, const Path &target, int sourceId, int targetId, MSCopyKind kind,
 		bool move = false, bool direct = false, std::string route = {})
-		: UI::PopupScreen(T(I18NCat::SYSTEM, move ? "ExperimentalMSMove" : "ExperimentalMSCopy"), T(I18NCat::DIALOG, "OK")),
+		: UI::PopupScreen(T(I18NCat::SYSTEM, direct ? (move ? "ExperimentalISOMove" : "ExperimentalISOCopy") : (move ? "ExperimentalMSMove" : "ExperimentalMSCopy")), T(I18NCat::DIALOG, "OK")),
 		  source_(source), target_(target), sourceId_(sourceId), targetId_(targetId), kind_(kind), move_(move), direct_(direct), route_(std::move(route)) {
 		if (kind == MSCopyKind::State)
 			SaveState::WaitForWorker();
@@ -1597,11 +1612,520 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 		r->error = "Cannot write completion marker.";
 	return r;
 }
+// ZIP format: explicit DATA/ or PSP/ tree plus a root completion marker.
+// All extraction is into a fresh directory; no archive path is passed to
+// the filesystem until every component and the complete tree is validated.
+static constexpr uint64_t kZipMaxBytes = 1ULL << 40;
+static constexpr size_t kZipMaxEntries = 250000;
+static constexpr size_t kZipMaxPath = 4096;
+struct ExtendZipEntry {
+	std::string name;
+	Path source;
+	uint64_t size = 0;
+	bool directory = false;
+	zip_uint64_t index = 0;
+};
+static bool ExtendZipName(std::string_view name) {
+	if (name.size() != 15 || name.substr(0, 7) != "backup-" || name.substr(11) != ".zip")
+		return false;
+	for (char c : name.substr(7, 4))
+		if (c < '0' || c > '9')
+			return false;
+	return true;
+}
+static bool ExtendZipCollect(const Path &dir, const std::string &prefix, bool top, bool dataLayout,
+	int depth, std::vector<ExtendZipEntry> &items, uint64_t &total, CopyProgress *progress) {
+	if (depth > 64 || !MSCopySafeExisting(dir, true))
+		return false;
+	progress->Phase(CopyPhase::Listing, prefix);
+	std::vector<File::FileInfo> entries;
+	if (!File::GetFilesInDir(dir, &entries, nullptr, File::GETFILES_GETHIDDEN))
+		return false;
+	std::map<std::string, bool> names;
+	for (const auto &entry : entries) {
+		if (top && (entry.name == kEnvironmentBackupBank || (dataLayout && !EnvironmentRootEntry(entry.name))))
+			continue;
+		if (!IsSafePathComponent(entry.name) || !names.emplace(entry.name, true).second)
+			return false;
+		const Path path = dir / entry.name;
+		const std::string name = prefix + "/" + entry.name;
+		if (items.size() >= kZipMaxEntries || name.size() > kZipMaxPath ||
+			!MSCopySafeExisting(path, entry.isDirectory) ||
+			(top && dataLayout && !entry.isDirectory))
+			return false;
+		items.push_back({name, path, entry.size, entry.isDirectory, 0});
+		if (entry.isDirectory) {
+			if (!ExtendZipCollect(path, name, false, dataLayout, depth + 1, items, total, progress))
+				return false;
+		} else {
+			if (entry.size > kZipMaxBytes - total)
+				return false;
+			total += entry.size;
+		}
+	}
+	return true;
+}
+// libzip opens source files lazily, so even a very large NAND does not
+// consume one file descriptor per archived file.
+struct ExtendZipSource {
+	Path path;
+	std::string name;
+	uint64_t size;
+	CopyProgress *progress;
+	FILE *file = nullptr;
+	uint64_t read = 0;
+	zip_error_t error;
+	ExtendZipSource(const ExtendZipEntry &entry, CopyProgress *p)
+		: path(entry.source), name(entry.name), size(entry.size), progress(p) { zip_error_init(&error); }
+	~ExtendZipSource() {
+		if (file)
+			fclose(file);
+		zip_error_fini(&error);
+	}
+};
+static zip_int64_t ExtendZipSourceCallback(void *userdata, void *data, zip_uint64_t len, zip_source_cmd_t cmd) {
+	auto *s = static_cast<ExtendZipSource *>(userdata);
+	switch (cmd) {
+	case ZIP_SOURCE_SUPPORTS:
+		return ZIP_SOURCE_SUPPORTS_READABLE | ZIP_SOURCE_MAKE_COMMAND_BITMASK(ZIP_SOURCE_SUPPORTS);
+	case ZIP_SOURCE_OPEN:
+		s->read = 0;
+		s->progress->Phase(CopyPhase::ZipCompress, s->name, s->size);
+		if (!MSCopySafeExisting(s->path, false) || !(s->file = File::OpenCFile(s->path, "rb"))) {
+			zip_error_set(&s->error, ZIP_ER_OPEN, errno);
+			return -1;
+		}
+		return 0;
+	case ZIP_SOURCE_READ: {
+		if (!s->file) {
+			zip_error_set(&s->error, ZIP_ER_READ, 0);
+			return -1;
+		}
+		const size_t n = fread(data, 1, (size_t)std::min<zip_uint64_t>(len, 256 * 1024), s->file);
+		if (ferror(s->file) || n > s->size - s->read || (n == 0 && s->read != s->size)) {
+			zip_error_set(&s->error, ZIP_ER_READ, errno);
+			return -1;
+		}
+		s->read += n;
+		s->progress->Bytes(n);
+		return n;
+	}
+	case ZIP_SOURCE_CLOSE: {
+		const int rc = s->file ? fclose(s->file) : -1;
+		s->file = nullptr;
+		if (rc || s->read != s->size) {
+			zip_error_set(&s->error, ZIP_ER_READ, errno);
+			return -1;
+		}
+		s->progress->EntryDone(false);
+		s->progress->RootDone();
+		return 0;
+	}
+	case ZIP_SOURCE_STAT: {
+		if (len < sizeof(zip_stat_t))
+			return -1;
+		auto *st = static_cast<zip_stat_t *>(data);
+		zip_stat_init(st);
+		st->size = s->size;
+		st->valid = ZIP_STAT_SIZE;
+		return sizeof(zip_stat_t);
+	}
+	case ZIP_SOURCE_ERROR:
+		return zip_error_to_data(&s->error, data, len);
+	case ZIP_SOURCE_FREE:
+		delete s;
+		return 0;
+	default:
+		zip_error_set(&s->error, ZIP_ER_OPNOTSUPP, 0);
+		return -1;
+	}
+}
+struct ExtendZipDeleter {
+	void operator()(zip_t *zip) const { if (zip) zip_discard(zip); }
+};
+using ExtendZip = std::unique_ptr<zip_t, ExtendZipDeleter>;
+struct ExtendZipTemp {
+	Path directory;
+	Path archive;
+	~ExtendZipTemp() {
+		if (!archive.empty() && File::Exists(archive))
+			File::Delete(archive, true);
+		if (!directory.empty())
+			File::DeleteDir(directory);
+	}
+	bool Create(const Path &base) {
+		if (base.Type() != PathType::NATIVE || !MSCopySafeExisting(base, true))
+			return false;
+		std::string pattern = (base / "extend-zip-XXXXXX").ToString();
+		std::vector<char> buf(pattern.begin(), pattern.end());
+		buf.push_back(0);
+		if (!mkdtemp(buf.data()))
+			return false;
+		directory = Path(std::string(buf.data()));
+		archive = directory / "backup.zip";
+		return true;
+	}
+};
+static bool ExtendZipReadMarker(zip_t *zip, zip_uint64_t index, uint64_t size, std::string *layout) {
+	if (size > 64)
+		return false;
+	zip_file_t *f = zip_fopen_index(zip, index, 0);
+	if (!f)
+		return false;
+	char buf[65]{};
+	const auto n = zip_fread(f, buf, sizeof(buf));
+	char extra;
+	const auto end = n >= 0 ? zip_fread(f, &extra, 1) : -1;
+	const int close = zip_fclose(f);
+	if (n != (zip_int64_t)size || end != 0 || close != 0)
+		return false;
+	const std::string value(buf, (size_t)n);
+	if (value == "EXTEND-ZIP-V1:DATA\n")
+		*layout = "DATA";
+	else if (value == "EXTEND-ZIP-V1:PSP\n")
+		*layout = "PSP";
+	else
+		return false;
+	return true;
+}
+static bool ExtendZipPreflight(zip_t *zip, std::string *layout, std::map<std::string, ExtendZipEntry> &items, CopyProgress *progress) {
+	const auto count = zip_get_num_entries(zip, 0);
+	if (count <= 1 || (uint64_t)count > kZipMaxEntries + 1)
+		return false;
+	bool marker = false;
+	uint64_t total = 0;
+	for (zip_int64_t i = 0; i < count; ++i) {
+		zip_stat_t st;
+		zip_stat_init(&st);
+		if (zip_stat_index(zip, i, ZIP_FL_ENC_STRICT, &st) != 0 ||
+			(st.valid & (ZIP_STAT_NAME | ZIP_STAT_SIZE | ZIP_STAT_ENCRYPTION_METHOD)) != (ZIP_STAT_NAME | ZIP_STAT_SIZE | ZIP_STAT_ENCRYPTION_METHOD) ||
+			!st.name || st.encryption_method != ZIP_EM_NONE)
+			return false;
+		std::string name(st.name);
+		if (name.empty() || name.size() > kZipMaxPath)
+			return false;
+		const bool dir = name.back() == '/';
+		zip_uint8_t os = 0;
+		zip_uint32_t attrs = 0;
+		if (zip_file_get_external_attributes(zip, i, 0, &os, &attrs) != 0)
+			return false;
+		if (os == ZIP_OPSYS_UNIX) {
+			const auto type = (attrs >> 16) & S_IFMT;
+			if (type && type != (dir ? S_IFDIR : S_IFREG))
+				return false;
+		}
+		if (name == kEnvironmentBackupMarker) {
+			if (marker || !ExtendZipReadMarker(zip, i, st.size, layout))
+				return false;
+			marker = true;
+			continue;
+		}
+		if (dir) {
+			name.pop_back();
+			if (st.size != 0)
+				return false;
+		}
+		size_t start = 0;
+		int depth = 0;
+		for (;;) {
+			const size_t slash = name.find('/', start);
+			if (++depth > 65 || !IsSafePathComponent(std::string_view(name).substr(start, slash == std::string::npos ? slash : slash - start)))
+				return false;
+			if (slash == std::string::npos)
+				break;
+			start = slash + 1;
+		}
+		if (st.size > kZipMaxBytes - total || !items.emplace(name, ExtendZipEntry{name, Path(), st.size, dir, (zip_uint64_t)i}).second)
+			return false;
+		total += st.size;
+		progress->Heartbeat();
+	}
+	if (!marker || items.find(*layout) == items.end() || !items.at(*layout).directory)
+		return false;
+	for (const auto &pair : items) {
+		const auto &name = pair.first;
+		if (name == *layout)
+			continue;
+		const std::string prefix = *layout + "/";
+		if (name.compare(0, prefix.size(), prefix) != 0)
+			return false;
+		const auto firstEnd = name.find('/', prefix.size());
+		const auto top = name.substr(prefix.size(), firstEnd == std::string::npos ? firstEnd : firstEnd - prefix.size());
+		if (top == kEnvironmentBackupBank || (*layout == "DATA" && !EnvironmentRootEntry(top)))
+			return false;
+		if (*layout == "DATA" && firstEnd == std::string::npos && !pair.second.directory)
+			return false;
+		const auto parent = items.find(name.substr(0, name.rfind('/')));
+		if (parent == items.end() || !parent->second.directory)
+			return false;
+	}
+	return *layout != "DATA" || (items.find("DATA/PSP") != items.end() && items.at("DATA/PSP").directory);
+}
+static ExtendZip OpenExtendZip(const Path &path) {
+	if (!MSCopySafeExisting(path, false))
+		return ExtendZip();
+	FILE *file = File::OpenCFile(path, "rb");
+	if (!file)
+		return ExtendZip();
+	zip_error_t error;
+	zip_error_init(&error);
+	zip_source_t *source = zip_source_filep_create(file, 0, -1, &error);
+	if (!source) {
+		fclose(file);
+		zip_error_fini(&error);
+		return ExtendZip();
+	}
+	zip_t *zip = zip_open_from_source(source, ZIP_RDONLY | ZIP_CHECKCONS, &error);
+	if (!zip)
+		zip_source_free(source);
+	zip_error_fini(&error);
+	return ExtendZip(zip);
+}
+static bool ExtendZipExtractFile(zip_t *zip, const ExtendZipEntry &entry, const Path &target, CopyProgress *progress) {
+	progress->Phase(CopyPhase::ZipExtract, entry.name, entry.size);
+	if (File::Exists(target))
+		return false;
+	zip_file_t *in = zip_fopen_index(zip, entry.index, 0);
+	if (!in)
+		return false;
+	FILE *out = File::OpenCFile(target, "wb");
+	if (!out) {
+		zip_fclose(in);
+		return false;
+	}
+	std::vector<char> buf(256 * 1024);
+	uint64_t total = 0;
+	bool ok = true;
+	for (;;) {
+		const auto n = zip_fread(in, buf.data(), buf.size());
+		if (n < 0 || (uint64_t)n > entry.size - total) {
+			ok = false;
+			break;
+		}
+		if (!n)
+			break;
+		if (fwrite(buf.data(), 1, (size_t)n, out) != (size_t)n) {
+			ok = false;
+			break;
+		}
+		total += n;
+		progress->Bytes(n);
+	}
+	// Reading through EOF makes libzip check the CRC; size and close must also match.
+	if (zip_fclose(in) != 0)
+		ok = false;
+	if (fclose(out) != 0)
+		ok = false;
+	if (!ok || total != entry.size || !MSCopySafeExisting(target, false) || File::GetFileSize(target) != total)
+		return false;
+	progress->EntryDone(false);
+	return true;
+}
+static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &backup, bool restore, const Path &tempBase, CopyProgress *progress) {
+	auto *r = new EnvironmentBackupResult();
+	progress->Phase(CopyPhase::Prepare);
+	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
+		r->error = "PSP root unavailable.";
+		return r;
+	}
+	const Path bank = root / kEnvironmentBackupBank;
+	if ((!File::Exists(bank) && !File::CreateDir(bank)) || !MSCopySafeExisting(bank, true)) {
+		r->error = "Backup bank unavailable.";
+		return r;
+	}
+	std::vector<File::FileInfo> existing;
+	if (!File::GetFilesInDir(bank, &existing, nullptr, File::GETFILES_GETHIDDEN)) {
+		r->error = "Cannot list backup bank.";
+		return r;
+	}
+	if (restore) {
+		if (backup.NavigateUp() != bank || !ExtendZipName(backup.GetFilename())) {
+			r->error = "Invalid ZIP selection.";
+			return r;
+		}
+		auto zip = OpenExtendZip(backup);
+		std::string layout;
+		std::map<std::string, ExtendZipEntry> items;
+		progress->Phase(CopyPhase::Listing, backup.GetFilename());
+		if (!zip || !ExtendZipPreflight(zip.get(), &layout, items, progress)) {
+			r->error = "Invalid, unsupported or unsafe Extend ZIP (no files extracted).";
+			return r;
+		}
+		Path container;
+		for (int i = 1; i <= 9999; ++i) {
+			const std::string name = StringFromFormat("restore-%04d", i);
+			if (!TransferNameExists(bank, name, existing)) {
+				container = bank / name;
+				break;
+			}
+		}
+		if (container.empty() || !File::CreateDir(container) || !MSCopySafeExisting(container, true)) {
+			r->error = "Cannot allocate restore directory.";
+			return r;
+		}
+		r->output = container / layout;
+		progress->RootTotal((int)items.size());
+		std::map<std::string, Path> dirs;
+		for (const auto &pair : items) {
+			const auto &entry = pair.second;
+			const auto slash = entry.name.rfind('/');
+			const Path parent = slash == std::string::npos ? container : dirs.at(entry.name.substr(0, slash));
+			const Path target = parent / entry.name.substr(slash == std::string::npos ? 0 : slash + 1);
+			if (entry.directory) {
+				progress->Phase(CopyPhase::Directory, entry.name);
+				if (File::Exists(target) || !File::CreateDir(target) || !MSCopySafeExisting(target, true)) {
+					r->error = "Cannot create directory: " + entry.name;
+					return r;
+				}
+				dirs.emplace(entry.name, target);
+				progress->EntryDone(true);
+			} else if (!ExtendZipExtractFile(zip.get(), entry, target, progress)) {
+				r->error = "Extraction or CRC/size verification failed: " + entry.name;
+				return r;
+			}
+			progress->RootDone();
+		}
+		progress->Phase(CopyPhase::Finalize, kEnvironmentBackupMarker);
+		const std::string marker = "EXTEND-RESTORE-V1:" + layout + "\n";
+		const Path complete = container / kEnvironmentBackupMarker;
+		std::string readBack;
+		if (File::Exists(complete) || !File::WriteDataToFile(false, marker.data(), marker.size(), complete) ||
+			!File::ReadBinaryFileToString(complete, &readBack) || readBack != marker)
+			r->error = "Cannot write restore completion marker.";
+		return r;
+	}
+	const std::string layout = GetPSPFolderOf(root) == root ? "PSP" : "DATA";
+	std::vector<ExtendZipEntry> items{{layout, root, 0, true, 0}};
+	uint64_t total = 0;
+	if (!ExtendZipCollect(root, layout, true, layout == "DATA", 0, items, total, progress) ||
+		(layout == "DATA" && std::none_of(items.begin(), items.end(), [](const ExtendZipEntry &e) { return e.name == "DATA/PSP" && e.directory; }))) {
+		r->error = "Cannot enumerate complete managed tree, or ZIP safety limit exceeded.";
+		return r;
+	}
+	std::string name;
+	for (int i = 1; i <= 9999; ++i) {
+		const auto candidate = StringFromFormat("backup-%04d.zip", i);
+		if (!TransferNameExists(bank, candidate, existing)) {
+			name = candidate;
+			break;
+		}
+	}
+	ExtendZipTemp temp;
+	if (name.empty() || !temp.Create(tempBase)) {
+		r->error = "Cannot allocate native temporary ZIP directory or backup number.";
+		return r;
+	}
+	int error = 0;
+	ExtendZip zip(zip_open(temp.archive.c_str(), ZIP_CREATE | ZIP_EXCL, &error));
+	if (!zip) {
+		r->error = "Cannot create ZIP.";
+		return r;
+	}
+	progress->RootTotal((int)items.size());
+	for (const auto &entry : items) {
+		if (entry.directory) {
+			if (zip_dir_add(zip.get(), (entry.name + "/").c_str(), ZIP_FL_ENC_UTF_8) < 0) {
+				r->error = "Cannot add ZIP directory: " + entry.name;
+				return r;
+			}
+			progress->EntryDone(true);
+			progress->RootDone();
+		} else {
+			auto *ctx = new ExtendZipSource(entry, progress);
+			auto *source = zip_source_function(zip.get(), ExtendZipSourceCallback, ctx);
+			if (!source) {
+				delete ctx;
+				r->error = "Cannot create ZIP file source.";
+				return r;
+			}
+			const auto idx = zip_file_add(zip.get(), entry.name.c_str(), source, ZIP_FL_ENC_UTF_8);
+			if (idx < 0) {
+				zip_source_free(source);
+				r->error = "Cannot add ZIP file: " + entry.name;
+				return r;
+			}
+			const auto dot = entry.name.rfind('.');
+			const auto ext = dot == std::string::npos ? std::string() : entry.name.substr(dot);
+			const bool stored = ext == ".iso" || ext == ".cso" || ext == ".chd" || ext == ".zip" || ext == ".ISO" || ext == ".CSO" || ext == ".CHD";
+			if (zip_set_file_compression(zip.get(), idx, stored ? ZIP_CM_STORE : ZIP_CM_DEFLATE, stored ? 0 : 3) != 0) {
+				r->error = "Cannot set ZIP compression.";
+				return r;
+			}
+		}
+	}
+	const std::string marker = "EXTEND-ZIP-V1:" + layout + "\n";
+	void *markerCopy = malloc(marker.size());
+	if (!markerCopy) {
+		r->error = "Cannot allocate ZIP marker.";
+		return r;
+	}
+	memcpy(markerCopy, marker.data(), marker.size());
+	auto *markerSource = zip_source_buffer(zip.get(), markerCopy, marker.size(), 1);
+	if (!markerSource) {
+		free(markerCopy);
+		r->error = "Cannot create ZIP marker.";
+		return r;
+	}
+	if (zip_file_add(zip.get(), kEnvironmentBackupMarker, markerSource, ZIP_FL_ENC_UTF_8) < 0) {
+		zip_source_free(markerSource);
+		r->error = "Cannot add ZIP marker.";
+		return r;
+	}
+	progress->Phase(CopyPhase::Finalize, name);
+	if (zip_close(zip.get()) != 0) {
+		r->error = std::string("ZIP write failed: ") + zip_strerror(zip.get());
+		return r;
+	}
+	zip.release();  // zip_close has freed it.
+	// Check structure and all declared names before publishing.
+	{
+		auto check = OpenExtendZip(temp.archive);
+		std::string checkedLayout;
+		std::map<std::string, ExtendZipEntry> checked;
+		progress->Phase(CopyPhase::Listing, name);
+		if (!check || !ExtendZipPreflight(check.get(), &checkedLayout, checked, progress) ||
+			checkedLayout != layout || checked.size() != items.size()) {
+			r->error = "Generated ZIP validation failed.";
+			return r;
+		}
+		for (const auto &entry : items) {
+			const auto it = checked.find(entry.name);
+			if (it == checked.end() || it->second.directory != entry.directory ||
+				(!entry.directory && it->second.size != entry.size)) {
+				r->error = "Generated ZIP manifest mismatch.";
+				return r;
+			}
+		}
+	}
+	int serial = 0;
+	const Path stage = TransferStage(bank, existing, serial);
+	const uint64_t archiveSize = File::GetFileSize(temp.archive);
+	if (stage.empty() || !archiveSize || !MSCopyFile(temp.archive, stage, archiveSize, progress, name)) {
+		r->error = "Cannot copy ZIP to backup bank.";
+		return r;
+	}
+	progress->Phase(CopyPhase::Compare, name);
+	if (!TransferEqualFile(temp.archive, stage, progress, archiveSize)) {
+		r->error = "ZIP copy verification failed.";
+		return r;
+	}
+	progress->Phase(CopyPhase::ZipPublish, name);
+	const Path finalPath = bank / name;
+	std::vector<File::FileInfo> current;
+	if (!File::GetFilesInDir(bank, &current, nullptr, File::GETFILES_GETHIDDEN) ||
+		TransferNameExists(bank, name, current) || !File::Rename(stage, finalPath) ||
+		!MSCopySafeExisting(finalPath, false) || File::GetFileSize(finalPath) != archiveSize) {
+		r->error = "Cannot publish ZIP backup.";
+		return r;
+	}
+	r->output = finalPath;
+	return r;
+}
 class EnvironmentBackupPopup : public UI::PopupScreen {
 public:
-	EnvironmentBackupPopup(const Path &root, const Path &backup, bool restore)
-		: UI::PopupScreen(T(I18NCat::SYSTEM, restore ? "ExperimentalEnvironmentRestore" : "ExperimentalEnvironmentBackup"), T(I18NCat::DIALOG, "OK")),
-		  root_(root), backup_(backup), restore_(restore) {}
+	EnvironmentBackupPopup(const Path &root, const Path &backup, bool restore, bool zip = false)
+		: UI::PopupScreen(T(I18NCat::SYSTEM, zip ? (restore ? "ExperimentalZipRestore" : "ExperimentalZipBackup") : (restore ? "ExperimentalEnvironmentRestore" : "ExperimentalEnvironmentBackup")), T(I18NCat::DIALOG, "OK")),
+		  root_(root), backup_(backup), restore_(restore), zip_(zip) {}
 	const char *tag() const override { return "ExtendEnvironmentBackup"; }
 	~EnvironmentBackupPopup() override {
 		if (task_) {
@@ -1615,11 +2139,11 @@ public:
 		progressText_ = nullptr;
 		if (task_) {
 			parent->Add(new TextView(sy->T("ExperimentalBackupRunning", "Copying files. Keep the app open."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
-			progressText_ = parent->Add(new TextView(EnvironmentProgressText(progress_->Read()), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			progressText_ = parent->Add(new TextView(EnvironmentProgressText(progress_->Read(), false, zip_), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 		} else if (finished_) {
 			parent->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		} else {
-			parent->Add(new TextView(sy->T(restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint"), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			parent->Add(new TextView(sy->T(zip_ ? (restore_ ? "ExperimentalZipRestoreHint" : "ExperimentalZipBackupHint") : (restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint")), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 			if (restore_)
 				parent->Add(new TextView(backup_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 			parent->Add(new Choice(sy->T("ExperimentalBackupStart", "Start")))->OnClick.Add([this](UI::EventParams &) {
@@ -1633,7 +2157,9 @@ public:
 				}
 				progress_ = std::make_shared<CopyProgress>();
 				task_ = Promise<EnvironmentBackupResult *>::Spawn(&g_threadManager,
-					[root = root_, backup = backup_, restore = restore_, progress = progress_]() { return RunEnvironmentBackup(root, backup, restore, progress.get()); },
+					[root = root_, backup = backup_, restore = restore_, zip = zip_, tempBase = g_Config.internalDataDirectory, progress = progress_]() {
+						return zip ? RunEnvironmentZip(root, backup, restore, tempBase, progress.get()) : RunEnvironmentBackup(root, backup, restore, progress.get());
+					},
 					TaskType::IO_BLOCKING, TaskPriority::NORMAL);
 				RecreateViews();
 			});
@@ -1649,7 +2175,7 @@ protected:
 		if (!result) {
 			const auto now = CopyClock::now();
 			if (progressText_ && now - lastRefresh_ >= std::chrono::milliseconds(500)) {
-				progressText_->SetText(EnvironmentProgressText(progress_->Read()));
+				progressText_->SetText(EnvironmentProgressText(progress_->Read(), false, zip_));
 				lastRefresh_ = now;
 			}
 			return;
@@ -1657,8 +2183,12 @@ protected:
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 		status_ = std::string(sy->T(result->error.empty() ? (restore_ ? "ExperimentalRestoreDone" : "ExperimentalBackupDone") : "ExperimentalBackupFailed"));
 		const auto finalProgress = progress_->Read();
-		status_ += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)finalProgress.files);
-		status_ += " / " + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(finalProgress.written);
+		if (zip_) {
+			status_ += "\n" + std::string(sy->T("ExperimentalZipBytes")) + ": " + CopySize(finalProgress.written);
+		} else {
+			status_ += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)finalProgress.files);
+			status_ += " / " + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(finalProgress.written);
+		}
 		if (!result->error.empty())
 			status_ += "\n" + result->error;
 		if (!result->output.empty())
@@ -1673,6 +2203,7 @@ private:
 	Path root_;
 	Path backup_;
 	bool restore_;
+	bool zip_;
 	bool finished_ = false;
 	Promise<EnvironmentBackupResult *> *task_ = nullptr;
 	std::shared_ptr<CopyProgress> progress_;
@@ -1683,7 +2214,7 @@ private:
 #endif
 }  // namespace
 
-void FirmwareScreen::ChooseEnvironmentBackup(bool restore) {
+void FirmwareScreen::ChooseEnvironmentBackup(bool restore, bool zip) {
 #if defined(__ANDROID__)
 	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
 		return;
@@ -1691,7 +2222,7 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore) {
 	if (root.empty() || !MSCopySafeExisting(root, true))
 		return;
 	if (!restore) {
-		screenManager()->push(new EnvironmentBackupPopup(root, Path(), false));
+		screenManager()->push(new EnvironmentBackupPopup(root, Path(), false, zip));
 		return;
 	}
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
@@ -1702,11 +2233,11 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore) {
 	if (MSCopySafeExisting(bank, true) && File::GetFilesInDir(bank, &entries, nullptr, File::GETFILES_GETHIDDEN)) {
 		std::sort(entries.begin(), entries.end(), [](const File::FileInfo &a, const File::FileInfo &b) { return a.name > b.name; });
 		for (const auto &entry : entries) {
-			if (!entry.isDirectory || !EnvironmentBackupName(entry.name))
+			if (zip ? (entry.isDirectory || !ExtendZipName(entry.name)) : (!entry.isDirectory || !EnvironmentBackupName(entry.name)))
 				continue;
 			const Path backup = bank / entry.name;
 			std::string layout;
-			if (ReadEnvironmentBackup(backup, &layout)) {
+			if (zip ? MSCopySafeExisting(backup, false) : ReadEnvironmentBackup(backup, &layout)) {
 				backups.push_back(backup);
 				labels.push_back(entry.name);
 			}
@@ -1716,15 +2247,16 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore) {
 		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalNoBackups", "No completed backups found"), 4.0f);
 		return;
 	}
-	ShowExperimentalChoice(screenManager(), sy->T("ExperimentalEnvironmentRestore", "Restore to a new folder"), labels, -1,
-		[this, root, backups](int index) {
+	ShowExperimentalChoice(screenManager(), sy->T(zip ? "ExperimentalZipRestore" : "ExperimentalEnvironmentRestore"), labels, -1,
+		[this, root, backups, zip](int index) {
 			if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root ||
 				index < 0 || index >= (int)backups.size())
 				return;
-			screenManager()->push(new EnvironmentBackupPopup(root, backups[index], true));
+			screenManager()->push(new EnvironmentBackupPopup(root, backups[index], true, zip));
 		});
 #else
 	(void)restore;
+	(void)zip;
 #endif
 }
 

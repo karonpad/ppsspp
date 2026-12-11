@@ -63,7 +63,7 @@ private:
 	void SwitchMemstickSlot(int slot);
 	void ChooseMemstickCopy(bool move);
 	void ChooseISOTransfer(bool move);
-	void ChooseEnvironmentBackup(bool restore);
+	void ChooseEnvironmentBackup(bool restore, bool zip = false);
 	void ChooseCombo();
 	void EditCombo(bool renameOnly);
 	void EditComboNumber(int id, bool renameOnly, bool requireExisting);
