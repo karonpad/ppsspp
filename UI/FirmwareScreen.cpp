@@ -769,7 +769,7 @@ static bool MSCopySafeExisting(const Path &path, bool directory) {
 #endif
 }
 // The worker publishes snapshots; the UI never reads mutable worker fields directly.
-enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize };
+enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize, Publish, Skip };
 using CopyClock = std::chrono::steady_clock;
 struct CopyProgressSnapshot {
 	CopyPhase phase = CopyPhase::Prepare;
@@ -901,16 +901,123 @@ static bool MSCopyEntry(const Path &from, const Path &to, const File::FileInfo &
 	return true;
 }
 
-static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, MSCopyKind kind) {
+static std::string CopySize(uint64_t bytes) {
+	if (bytes >= 1073741824ULL)
+		return StringFromFormat("%.2f GiB", (double)bytes / 1073741824.0);
+	if (bytes >= 1048576ULL)
+		return StringFromFormat("%.2f MiB", (double)bytes / 1048576.0);
+	return StringFromFormat("%.1f KiB", (double)bytes / 1024.0);
+}
+static const char *CopyPhaseKey(CopyPhase phase) {
+	switch (phase) {
+	case CopyPhase::Prepare: return "ExperimentalBackupPhasePrepare";
+	case CopyPhase::Listing: return "ExperimentalBackupPhaseListing";
+	case CopyPhase::Directory: return "ExperimentalBackupPhaseDirectory";
+	case CopyPhase::File: return "ExperimentalBackupPhaseFile";
+	case CopyPhase::Verify: return "ExperimentalBackupPhaseVerify";
+	case CopyPhase::Finalize: return "ExperimentalBackupPhaseFinalize";
+	case CopyPhase::Publish: return "ExperimentalMSCopyPhasePublish";
+	case CopyPhase::Skip: return "ExperimentalMSCopyPhaseSkip";
+	}
+	return "ExperimentalBackupPhasePrepare";
+}
+static std::string EnvironmentProgressText(const CopyProgressSnapshot &p, bool selectedCopy = false) {
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const auto now = CopyClock::now();
+	const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - p.started).count();
+	const auto idle = std::chrono::duration_cast<std::chrono::seconds>(now - p.last).count();
+	std::string out(sy->T(CopyPhaseKey(p.phase)));
+	out += "\n" + (p.path.empty() ? std::string("-") : p.path);
+	if (p.phase == CopyPhase::File || p.phase == CopyPhase::Verify) {
+		out += "\n" + std::string(sy->T("ExperimentalBackupCurrentFile")) + ": " + CopySize(p.current) + " / " + CopySize(p.expected);
+		if (p.expected)
+			out += StringFromFormat(" (%.1f%%)", std::min(100.0, 100.0 * (double)p.current / (double)p.expected));
+	}
+	out += "\n" + std::string(sy->T(selectedCopy ? "ExperimentalMSCopyProcessed" : "ExperimentalBackupRootProgress")) + StringFromFormat(": %d / %d", p.rootsDone, p.rootsTotal);
+	out += "\n" + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(p.written);
+	out += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)p.files);
+	out += "\n" + std::string(sy->T("ExperimentalBackupCompletedDirectories")) + StringFromFormat(": %llu", (unsigned long long)p.directories);
+	out += "\n" + std::string(sy->T("ExperimentalBackupElapsed")) + StringFromFormat(": %lld s", (long long)elapsed);
+	out += " / " + std::string(sy->T("ExperimentalBackupLastActivity")) + StringFromFormat(": %lld s", (long long)idle);
+	return out;
+}
+// Keep a stable snapshot of the source listing. The UI owns the checkboxes;
+// the copy worker receives only the selected entries, never the entire folder.
+struct MSCopySelection {
+	File::FileInfo info;
+	bool selected = false;
+};
+struct MSCopyListing {
+	std::vector<MSCopySelection> entries;
+	std::string error;
+};
+static bool MSCopyIgnored(std::string_view name) {
+	return name == ".nomedia" || name.substr(0, 19) == ".experimental-copy-";
+}
+static MSCopyListing *ListMSCopyEntries(const Path &root, MSCopyKind kind) {
+	auto *result = new MSCopyListing();
+	const Path from = MSCopyPath(root, kind);
+	std::vector<File::FileInfo> entries;
+	if (!MSCopySafeExisting(root, true) ||
+		(kind != MSCopyKind::ISO && !MSCopySafeExisting(GetPSPFolderOf(root), true)) ||
+		!MSCopySafeExisting(from, true) ||
+		!File::GetFilesInDir(from, &entries, nullptr, File::GETFILES_GETHIDDEN)) {
+		result->error = "Source folder is missing or could not be listed";
+		return result;
+	}
+	for (const auto &entry : entries) {
+		if (MSCopyIgnored(entry.name))
+			continue;
+		if (!IsSafePathComponent(entry.name)) {
+			result->error = "Unsafe source entry";
+			break;
+		}
+		result->entries.push_back({entry, false});
+	}
+	std::sort(result->entries.begin(), result->entries.end(), [](const MSCopySelection &a, const MSCopySelection &b) {
+		return a.info.name < b.info.name;
+	});
+	for (size_t i = 1; i < result->entries.size(); ++i) {
+		if (result->entries[i - 1].info.name == result->entries[i].info.name) {
+			result->error = "Ambiguous duplicate names in source listing";
+			break;
+		}
+	}
+	return result;
+}
+
+static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, MSCopyKind kind,
+	const std::vector<File::FileInfo> &selected, CopyProgress *progress) {
 	auto *result = new MSCopyResult();
+	progress->Phase(CopyPhase::Prepare);
+	progress->RootTotal((int)selected.size());
 	const Path from = MSCopyPath(sourceRoot, kind);
 	const Path to = MSCopyPath(targetRoot, kind);
-	if (sourceRoot == targetRoot || from == to ||
+	if (selected.empty() || sourceRoot == targetRoot || from == to ||
 		!MSCopySafeExisting(sourceRoot, true) || !MSCopySafeExisting(targetRoot, true) ||
 		(kind != MSCopyKind::ISO && !MSCopySafeExisting(GetPSPFolderOf(sourceRoot), true)) ||
 		!MSCopySafeExisting(from, true)) {
 		result->error = "Source folder is missing, invalid or identical to destination";
 		return result;
+	}
+	progress->Phase(CopyPhase::Listing, MSCopyTitle(kind));
+	std::vector<File::FileInfo> entries, destination;
+	if (!File::GetFilesInDir(from, &entries, nullptr, File::GETFILES_GETHIDDEN)) {
+		result->error = "Could not list source";
+		return result;
+	}
+	// Recheck all selected top-level entries before writing anything. Do not
+	// silently substitute a new entry if the original disappeared or changed.
+	for (const auto &entry : selected) {
+		const auto match = [&](const File::FileInfo &f) { return f.name == entry.name; };
+		const auto it = std::find_if(entries.begin(), entries.end(), match);
+		if (!IsSafePathComponent(entry.name) || MSCopyIgnored(entry.name) ||
+			std::count_if(entries.begin(), entries.end(), match) != 1 || it == entries.end() ||
+			it->isDirectory != entry.isDirectory || (!entry.isDirectory && it->size != entry.size) ||
+			it->mtime != entry.mtime || !MSCopySafeExisting(from / entry.name, entry.isDirectory)) {
+			result->error = "Selected source entry changed; select again: " + entry.name;
+			return result;
+		}
 	}
 	if (kind != MSCopyKind::ISO) {
 		const Path psp = GetPSPFolderOf(targetRoot);
@@ -923,27 +1030,21 @@ static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, M
 		result->error = "Destination folder is unavailable";
 		return result;
 	}
-	std::vector<File::FileInfo> entries, destination;
-	if (!File::GetFilesInDir(from, &entries, nullptr, File::GETFILES_GETHIDDEN) ||
-		!File::GetFilesInDir(to, &destination, nullptr, File::GETFILES_GETHIDDEN)) {
-		result->error = "Could not list source or destination";
+	if (!File::GetFilesInDir(to, &destination, nullptr, File::GETFILES_GETHIDDEN)) {
+		result->error = "Could not list destination";
 		return result;
 	}
 	// Never merge an existing save or homebrew directory. Skip it as a whole.
-	// Stage each new entry beside its final name, then rename after verification.
-	// A failed or interrupted operation leaves only its clearly named staging entry.
+	// Copy each item into a temporary sibling, check sizes, then publish.
 	int serial = 0;
-	for (const auto &entry : entries) {
-		if (entry.name == ".nomedia" || entry.name.compare(0, 19, ".experimental-copy-") == 0)
-			continue;
-		if (!IsSafePathComponent(entry.name)) {
-			result->error = "Unsafe source entry: " + entry.name;
-			break;
-		}
+	for (const auto &entry : selected) {
+		const std::string relative = std::string(MSCopyTitle(kind)) + "/" + entry.name;
 		const Path finalPath = to / entry.name;
 		if (File::Exists(finalPath) || std::any_of(destination.begin(), destination.end(),
 			[&](const File::FileInfo &f) { return f.name == entry.name; })) {
+			progress->Phase(CopyPhase::Skip, relative);
 			++result->skipped;
+			progress->RootDone();
 			continue;
 		}
 		Path stage;
@@ -954,29 +1055,42 @@ static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, M
 				break;
 			stage.clear();
 		}
-		if (stage.empty() || !MSCopyEntry(from / entry.name, stage, entry, 0)) {
+		if (stage.empty() || !MSCopyEntry(from / entry.name, stage, entry, 0, progress, relative)) {
 			result->error = "Copy/size verification failed: " + entry.name;
 			break;
 		}
-		if (File::Exists(finalPath) || !File::Rename(stage, finalPath) ||
-			!MSCopySafeExisting(finalPath, entry.isDirectory)) {
+		progress->Phase(CopyPhase::Publish, relative);
+		// Re-list before rename as some SAF providers can report Exists poorly.
+		std::vector<File::FileInfo> current;
+		if (!File::GetFilesInDir(to, &current, nullptr, File::GETFILES_GETHIDDEN) ||
+			File::Exists(finalPath) || std::any_of(current.begin(), current.end(),
+				[&](const File::FileInfo &f) { return f.name == entry.name; }) ||
+			!File::Rename(stage, finalPath) || !MSCopySafeExisting(finalPath, entry.isDirectory)) {
 			result->error = "Could not publish copy: " + entry.name;
 			break;
 		}
 		++result->copied;
+		progress->RootDone();
 	}
 	return result;
 }
 
-// The modal owns the worker until completion. Closing/starting another task
-// is blocked while it is running, and the worker only captures immutable paths.
+// Both workers own only immutable paths/snapshots and shared progress state.
+// Keep the modal open until the running task has completed.
 class MSCopyPopup : public UI::PopupScreen {
 public:
 	MSCopyPopup(const Path &source, const Path &target, int sourceId, int targetId, MSCopyKind kind)
 		: UI::PopupScreen(T(I18NCat::SYSTEM, "ExperimentalMSCopy"), T(I18NCat::DIALOG, "OK")),
-		  source_(source), target_(target), sourceId_(sourceId), targetId_(targetId), kind_(kind) {}
+		  source_(source), target_(target), sourceId_(sourceId), targetId_(targetId), kind_(kind) {
+		listTask_ = Promise<MSCopyListing *>::Spawn(&g_threadManager,
+			[source, kind]() { return ListMSCopyEntries(source, kind); }, TaskType::IO_BLOCKING, TaskPriority::NORMAL);
+	}
 	const char *tag() const override { return "ExperimentalMSCopy"; }
 	~MSCopyPopup() override {
+		if (listTask_) {
+			delete listTask_->BlockUntilReady();
+			delete listTask_;
+		}
 		if (task_) {
 			delete task_->BlockUntilReady();
 			delete task_;
@@ -985,33 +1099,99 @@ public:
 	void CreatePopupContents(UI::ViewGroup *parent) override {
 		using namespace UI;
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
-		parent->Add(new TextView(StringFromFormat("MS %03d -> MS %03d\n%s", sourceId_, targetId_, MSCopyTitle(kind_)), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-		if (task_) {
-			parent->Add(new TextView(sy->T("ExperimentalMSCopyRunning", "Copying data. Keep PPSSPP open."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		progressText_ = nullptr;
+		countText_ = nullptr;
+		startChoice_ = nullptr;
+		parent->Add(new TextView(StringFromFormat("MS %03d -> MS %03d  %s", sourceId_, targetId_, MSCopyTitle(kind_)), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+		if (listTask_) {
+			parent->Add(new TextView(sy->T("ExperimentalMSCopyListing", "Reading source data list..."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+		} else if (task_) {
+			auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+			auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
+			content->Add(new TextView(sy->T("ExperimentalMSCopyRunning", "Copying data. Keep PPSSPP open."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			progressText_ = content->Add(new TextView(EnvironmentProgressText(progress_->Read(), true), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 		} else if (finished_) {
-			parent->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+			auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
+			content->Add(new TextView(status_, ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		} else {
-			parent->Add(new TextView(sy->T("ExperimentalMSCopyHint", "Existing destination entries are skipped as a whole. Source data is kept. Do not edit these folders in another app while copying."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
-			parent->Add(new Choice(sy->T("ExperimentalMSCopyStart", "Start copy")))->OnClick.Add([this](UI::EventParams &) {
-				if (task_ || finished_ || PSP_IsInited())
+			countText_ = parent->Add(new TextView("", ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			auto *actions = parent->Add(new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT)));
+			actions->Add(new Choice(sy->T("ExperimentalMSCopySelectAll", "Select all"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) {
+				for (auto &entry : entries_)
+					entry.selected = true;
+				UpdateSelection();
+			});
+			actions->Add(new Choice(sy->T("ExperimentalMSCopyClear", "Clear all"), new LinearLayoutParams(1.0f)))->OnClick.Add([this](UI::EventParams &) {
+				for (auto &entry : entries_)
+					entry.selected = false;
+				UpdateSelection();
+			});
+			auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
+			auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
+			for (auto &entry : entries_) {
+				const std::string detail = entry.info.isDirectory ? std::string(sy->T("ExperimentalMSCopyFolder", "Folder (all contents)")) : CopySize(entry.info.size);
+				content->Add(new CheckBox(&entry.selected, entry.info.name, detail))->OnClick.Add([this](UI::EventParams &) {
+					UpdateSelection();
+				});
+			}
+			parent->Add(new TextView(sy->T("ExperimentalMSCopyHint", "Existing destination entries are skipped as a whole. Source data is kept."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			startChoice_ = parent->Add(new Choice(sy->T("ExperimentalMSCopyStart", "Start copy")));
+			startChoice_->OnClick.Add([this](UI::EventParams &) {
+				if (listTask_ || task_ || finished_ || PSP_IsInited())
 					return;
+				std::vector<File::FileInfo> selected;
+				for (const auto &entry : entries_) {
+					if (entry.selected)
+						selected.push_back(entry.info);
+				}
+				if (selected.empty())
+					return;
+				selectedCount_ = (int)selected.size();
+				progress_ = std::make_shared<CopyProgress>();
 				task_ = Promise<MSCopyResult *>::Spawn(&g_threadManager,
-					[source = source_, target = target_, kind = kind_]() { return RunMSCopy(source, target, kind); },
-					TaskType::IO_BLOCKING, TaskPriority::NORMAL);
+					[source = source_, target = target_, kind = kind_, selected = std::move(selected), progress = progress_]() {
+						return RunMSCopy(source, target, kind, selected, progress.get());
+					}, TaskType::IO_BLOCKING, TaskPriority::NORMAL);
 				RecreateViews();
 			});
+			UpdateSelection();
 		}
 	}
 protected:
-	bool CanComplete(DialogResult) override { return task_ == nullptr; }
+	bool FillVertical() const override { return !finished_ && !listTask_ && !task_; }
+	bool CanComplete(DialogResult) override { return listTask_ == nullptr && task_ == nullptr; }
 	void update() override {
 		UI::PopupScreen::update();
+		if (listTask_) {
+			auto *result = listTask_->Poll();
+			if (!result)
+				return;
+			if (!result->error.empty() || result->entries.empty()) {
+				status_ = result->error.empty() ? std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyEmpty")) : result->error;
+				finished_ = true;
+			} else {
+				entries_ = std::move(result->entries);
+			}
+			delete result;
+			delete listTask_;
+			listTask_ = nullptr;
+			RecreateViews();
+			return;
+		}
 		if (!task_)
 			return;
 		MSCopyResult *result = task_->Poll();
-		if (!result)
+		if (!result) {
+			const auto now = CopyClock::now();
+			if (progressText_ && now - lastRefresh_ >= std::chrono::milliseconds(500)) {
+				progressText_->SetText(EnvironmentProgressText(progress_->Read(), true));
+				lastRefresh_ = now;
+			}
 			return;
-		status_ = StringFromFormat("%s: %d\n%s: %d", std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyCopied")).c_str(), result->copied,
+		}
+		status_ = StringFromFormat("%s: %d\n%s: %d\n%s: %d", std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopySelected")).c_str(), selectedCount_,
+			std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyCopied")).c_str(), result->copied,
 			std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopySkipped")).c_str(), result->skipped);
 		if (!result->error.empty()) {
 			status_ += "\n" + std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyFailed")) + "\n" + result->error;
@@ -1024,16 +1204,30 @@ protected:
 		RecreateViews();
 	}
 private:
+	void UpdateSelection() {
+		const auto count = std::count_if(entries_.begin(), entries_.end(), [](const MSCopySelection &entry) { return entry.selected; });
+		if (countText_)
+			countText_->SetText(std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopySelected")) + StringFromFormat(": %d / %d", (int)count, (int)entries_.size()));
+		if (startChoice_)
+			startChoice_->SetEnabled(count > 0);
+	}
 	Path source_;
 	Path target_;
 	int sourceId_;
 	int targetId_;
 	MSCopyKind kind_;
+	Promise<MSCopyListing *> *listTask_ = nullptr;
 	Promise<MSCopyResult *> *task_ = nullptr;
+	std::vector<MSCopySelection> entries_;
+	std::shared_ptr<CopyProgress> progress_;
+	UI::TextView *progressText_ = nullptr;
+	UI::TextView *countText_ = nullptr;
+	UI::Choice *startChoice_ = nullptr;
+	CopyClock::time_point lastRefresh_{};
+	int selectedCount_ = 0;
 	bool finished_ = false;
 	std::string status_;
 };
-
 
 #if defined(__ANDROID__)
 // Directory snapshots, deliberately not in-place restore. The bank is excluded
@@ -1162,44 +1356,6 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 		!File::ReadBinaryFileToString(complete, &readBack) || readBack != marker)
 		r->error = "Cannot write completion marker.";
 	return r;
-}
-static std::string CopySize(uint64_t bytes) {
-	if (bytes >= 1073741824ULL)
-		return StringFromFormat("%.2f GiB", (double)bytes / 1073741824.0);
-	if (bytes >= 1048576ULL)
-		return StringFromFormat("%.2f MiB", (double)bytes / 1048576.0);
-	return StringFromFormat("%.1f KiB", (double)bytes / 1024.0);
-}
-static const char *CopyPhaseKey(CopyPhase phase) {
-	switch (phase) {
-	case CopyPhase::Prepare: return "ExperimentalBackupPhasePrepare";
-	case CopyPhase::Listing: return "ExperimentalBackupPhaseListing";
-	case CopyPhase::Directory: return "ExperimentalBackupPhaseDirectory";
-	case CopyPhase::File: return "ExperimentalBackupPhaseFile";
-	case CopyPhase::Verify: return "ExperimentalBackupPhaseVerify";
-	case CopyPhase::Finalize: return "ExperimentalBackupPhaseFinalize";
-	}
-	return "ExperimentalBackupPhasePrepare";
-}
-static std::string EnvironmentProgressText(const CopyProgressSnapshot &p) {
-	auto sy = GetI18NCategory(I18NCat::SYSTEM);
-	const auto now = CopyClock::now();
-	const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - p.started).count();
-	const auto idle = std::chrono::duration_cast<std::chrono::seconds>(now - p.last).count();
-	std::string out(sy->T(CopyPhaseKey(p.phase)));
-	out += "\n" + (p.path.empty() ? std::string("-") : p.path);
-	if (p.phase == CopyPhase::File || p.phase == CopyPhase::Verify) {
-		out += "\n" + std::string(sy->T("ExperimentalBackupCurrentFile")) + ": " + CopySize(p.current) + " / " + CopySize(p.expected);
-		if (p.expected)
-			out += StringFromFormat(" (%.1f%%)", std::min(100.0, 100.0 * (double)p.current / (double)p.expected));
-	}
-	out += "\n" + std::string(sy->T("ExperimentalBackupRootProgress")) + StringFromFormat(": %d / %d", p.rootsDone, p.rootsTotal);
-	out += "\n" + std::string(sy->T("ExperimentalBackupWritten")) + ": " + CopySize(p.written);
-	out += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)p.files);
-	out += "\n" + std::string(sy->T("ExperimentalBackupCompletedDirectories")) + StringFromFormat(": %llu", (unsigned long long)p.directories);
-	out += "\n" + std::string(sy->T("ExperimentalBackupElapsed")) + StringFromFormat(": %lld s", (long long)elapsed);
-	out += " / " + std::string(sy->T("ExperimentalBackupLastActivity")) + StringFromFormat(": %lld s", (long long)idle);
-	return out;
 }
 class EnvironmentBackupPopup : public UI::PopupScreen {
 public:
