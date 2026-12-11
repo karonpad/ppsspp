@@ -162,12 +162,25 @@ android {
 			signingConfig = signingConfigs.getByName("debug")
 		}
 		create("optimized") {
+			isDebuggable = false
 			externalNativeBuild {
 				cmake { arguments.add("-DEXPERIMENTAL_BUILD_TYPE=Optimized") }
 			}
 			isMinifyEnabled = false
 			isJniDebuggable = true
 			signingConfig = signingConfigs.getByName("debug")
+		}
+		create("optimizedFullAccess") {
+			// Same native optimization and signing policy as optimized.
+			initWith(getByName("optimized"))
+			isDebuggable = false
+			externalNativeBuild {
+				cmake {
+					arguments.removeAll { it.startsWith("-DEXPERIMENTAL_BUILD_TYPE=") }
+					arguments.add("-DEXPERIMENTAL_BUILD_TYPE=OptimizedFullAccess")
+				}
+			}
+			matchingFallbacks += listOf("optimized", "release")
 		}
 		getByName("release") {
 			externalNativeBuild {
@@ -319,12 +332,22 @@ androidComponents {
 	beforeVariants(selector().all()) { variantBuilder ->
 		// **FIXED**: Using simple "setOf"
 		val enabledVariants = setOf(
-			"normalDebug", "normalOptimized", "normalRelease",
+			"normalDebug", "normalOptimized", "normalOptimizedFullAccess", "normalRelease",
 			"goldDebug", "goldRelease",
 			"vrDebug", "vrOptimized", "vrRelease",
 			"legacyDebug", "legacyOptimized", "legacyRelease"
 		)
 		variantBuilder.enable = variantBuilder.name in enabledVariants
+	}
+	// Preserve the installed development APK's identity and data.
+	onVariants(selector().withFlavor("variant" to "normal")) { variant ->
+		val id = when (variant.name) {
+			"normalOptimized" -> "org.ppsspp.extend.optimized"
+			"normalOptimizedFullAccess" -> "org.ppsspp.extend.fullaccess"
+			else -> "org.ppsspp.extend"
+		}
+		variant.applicationId.set(id)
+		variant.manifestPlaceholders.put("achievementsActionPrefix", id)
 	}
 }
 

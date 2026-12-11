@@ -16,6 +16,7 @@ on:
         default: 'NormalOptimized'
         options: 
         - NormalOptimized
+        - NormalOptimizedFullAccess
         - NormalDebug
         - VROptimized
         - VRDebug
@@ -82,6 +83,53 @@ jobs:
       #- name: Gradle Test
       #  run: bash ./gradlew test${{ github.event.inputs.buildVariant }}UnitTest --stacktrace
       
+      - name: Verify Normal APK identity and access policy
+        if: startsWith(inputs.buildVariant, 'Normal')
+        shell: bash
+        env:
+          BUILD_VARIANT: ${{ inputs.buildVariant }}
+        run: |
+          set -euo pipefail
+          case "$BUILD_VARIANT" in
+            NormalDebug) expected_id=org.ppsspp.extend; expected_label='PPSSPP Extend Debug'; full_access=yes ;;
+            NormalOptimized) expected_id=org.ppsspp.extend.optimized; expected_label='PPSSPP Extend'; full_access=no ;;
+            NormalOptimizedFullAccess) expected_id=org.ppsspp.extend.fullaccess; expected_label='PPSSPP Extend Full Access'; full_access=yes ;;
+            *) exit 1 ;;
+          esac
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not found}}"
+          aapt="$(find "$sdk/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$aapt"
+          code="$(sed -n '2p' EXPERIMENTAL_VERSION.txt)"
+          revision="$(sed -n '1p' EXPERIMENTAL_VERSION.txt)"
+          short="$(git rev-parse --short=12 HEAD)"
+          count=0
+          while IFS= read -r -d '' apk; do
+            count=$((count + 1))
+            badging="$("$aapt" dump badging "$apk")"
+            permissions="$("$aapt" dump permissions "$apk")"
+            package_line="$(printf '%s\n' "$badging" | grep '^package:')"
+            [[ "$package_line" == *"name='$expected_id'"* ]]
+            [[ "$package_line" == *"versionCode='$code'"* ]]
+            [[ "$package_line" == *"versionName='v$revision-extend-$short'"* ]]
+            printf '%s\n' "$badging" | grep -Fx "application-label:'$expected_label'"
+            if printf '%s\n' "$permissions" | grep -Fq "android.permission.MANAGE_EXTERNAL_STORAGE"; then
+              test "$full_access" = yes
+            else
+              test "$full_access" = no
+            fi
+            if printf '%s\n' "$badging" | grep -qx 'application-debuggable'; then
+              test "$BUILD_VARIANT" = NormalDebug
+            else
+              test "$BUILD_VARIANT" != NormalDebug
+            fi
+            printf '%s\n' "$package_line" "Full access declaration: $full_access"
+          done < <(find android/build -type f -name '*.apk' -path '*/outputs/apk/*' -print0)
+          test "$count" -gt 0
+          echo 'Native build configurations (for performance diagnostics):'
+          if test -d android/.cxx; then
+            find android/.cxx -name CMakeCache.txt -exec grep -H '^CMAKE_BUILD_TYPE:' {} + || true
+          fi
+
       - name: Package build
         id: package
         shell: bash

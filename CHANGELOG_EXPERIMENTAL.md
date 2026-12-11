@@ -4,6 +4,8 @@
 
 ## v0.9.5 — Selective snapshots / preview candidate
 
+- NormalDebug（既存ID維持）、NormalOptimized、NormalOptimizedFullAccessを独立したアプリID・表示名に分離。FullAccessはOptimizedの設定を継承し任意の全ファイルアクセス権限を宣言。ActionsでID・表示名・版番号・権限・debuggableを検査。版番号・コード据え置き。実ビルド・共存未検証。
+
 - 実機報告を受け、長い説明文がカテゴリ選択のスクロール領域を押し潰す問題を修正。選択欄を先頭に置き、説明・進捗・結果をスクロール可能にした。開始・閉じるボタンはスクロール領域外。修正後の実機確認は未実施。
 
 - 日英リリースノートと同一コミットの依存ソース込みZIP生成オプションを追加。公開は手動。

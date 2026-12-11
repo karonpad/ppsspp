@@ -10,7 +10,7 @@ import android.util.Log;
 
 public class AchievementsHostOverrideReceiver extends BroadcastReceiver {
 	private static final String TAG = "AchievementsHostOverride";
-	private static final String ACTION_PREFIX = "org.ppsspp.extend".equals(BuildConfig.APPLICATION_ID) ? BuildConfig.APPLICATION_ID : "org.ppsspp.ppsspp";
+	private static final String ACTION_PREFIX = ("org.ppsspp.extend".equals(BuildConfig.APPLICATION_ID) || BuildConfig.APPLICATION_ID.startsWith("org.ppsspp.extend.")) ? BuildConfig.APPLICATION_ID : "org.ppsspp.ppsspp";
 	public static final String ACTION_SET = ACTION_PREFIX + ".action.SET_ACHIEVEMENTS_HOST_OVERRIDE";
 	public static final String ACTION_CLEAR = ACTION_PREFIX + ".action.CLEAR_ACHIEVEMENTS_HOST_OVERRIDE";
 	public static final String EXTRA_HOST = "host";

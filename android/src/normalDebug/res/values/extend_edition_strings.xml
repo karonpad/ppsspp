@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PPSSPP Extend Debug</string>
+    <string name="shortcut_name">PPSSPP Extend Debug shortcut</string>
+    <string name="shortcut_xmb_name">PPSSPP Extend Debug XMB</string>
+</resources>

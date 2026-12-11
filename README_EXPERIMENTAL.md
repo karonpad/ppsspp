@@ -11,7 +11,7 @@ An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, in
 
 ## 本家2.0との統合 / Upstream 2.0 integration
 
-本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は独立アプリID org.ppsspp.extend のため別アプリとしてインストールされます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。v0.9.4までAndroid NormalDebugの主要機能は実機成功報告あり。v0.9.5は未検証です。
+本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は下記の3つの独立アプリIDで、本家・旧版および相互に共存できます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。v0.9.4までAndroid NormalDebugの主要機能は実機成功報告あり。v0.9.5は未検証です。
 
 ## ゲーム別コンビ再起動診断 / Combo restart diagnostic
 
@@ -42,9 +42,19 @@ Androidの環境管理ツールにZIP方式を追加。既存のフォルダ形�
 
 全選択は従来V1、部分バックアップはV2マーカーに選択マスクを保存します。v0.9.5以降で復元でき、従来のV1も復元可能です。復元完了時に除外カテゴリを表示。既存環境への上書きなし。復元フォルダを稼働環境にした場合は親フォルダを削除しないでください。v0.9.4のZIPバックアップ・復元・環境切り替え・ゲーム内読込は実機成功報告あり。v0.9.5は未検証です。
 
+## Android版の3種類 / Android editions
+
+| Build variant | Android表示名 | Application ID | 全ファイルアクセス宣言 |
+| --- | --- | --- | --- |
+| NormalDebug | PPSSPP Extend Debug | org.ppsspp.extend | あり（任意） |
+| NormalOptimized | PPSSPP Extend | org.ppsspp.extend.optimized | なし |
+| NormalOptimizedFullAccess | PPSSPP Extend Full Access | org.ppsspp.extend.fullaccess | あり（任意） |
+
+既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5およびコード130000095は据え置き。GitHub Actionsの3種類のAPK検査と実機共存テストは未実施です。
+
 ## 公開用ビルド / Release build
 
-Manual Generate Android APK で NormalDebug と fullSource=true を選ぶと、同一Actions実行・同一コミットからAPKと依存ソース込みZIP、SOURCE-INFO.txt、SHA256SUMS.txtを別々のArtifactsに生成します。ソースは再帰サブモジュールと全追跡ファイルを含め、Git履歴・ビルド環境は含めません。実機確認後、APKと対応ソースを同一コミットの extend-v0.9.5 タグのPre-releaseに添付します。日英ノートの原案は [RELEASE_NOTES_0.9.5.md](RELEASE_NOTES_0.9.5.md)。公開は手動です。依存ライセンス等の最終確認は別途必要です。
+Manual Generate Android APK で任意のNormal系ビルドと fullSource=true を選ぶと、同一Actions実行・同一コミットからAPKと依存ソース込みZIP、SOURCE-INFO.txt、SHA256SUMS.txtを別々のArtifactsに生成します。ソースは再帰サブモジュールと全追跡ファイルを含め、Git履歴・ビルド環境は含めません。実機確認後、APKと対応ソースを同一コミットの extend-v0.9.5 タグのPre-releaseに添付します。日英ノートの原案は [RELEASE_NOTES_0.9.5.md](RELEASE_NOTES_0.9.5.md)。公開は手動です。依存ライセンス等の最終確認は別途必要です。
 
 ## 主な独自機能 / Features
 
@@ -56,7 +66,7 @@ Manual Generate Android APK で NormalDebug と fullSource=true を選ぶと、�
 | Combo profiles | NANDとメモステの組み合わせを最大999件登録 |
 | Save states | 1ゲーム・1メモステあたり最大999枠、10件単位のページ、番号ジャンプ、保存済み一覧、最新・空きスロットへの移動 |
 | Virtual Memory Stick | 1〜16,384 GiB（16 TiB）の仮想容量設定、XMB容量報告の拡張 |
-| Android coexistence | Normal系APKは独立したアプリID `org.ppsspp.extend` を使用 |
+| Android coexistence | NormalDebug / NormalOptimized / NormalOptimizedFullAccess の独立アプリID |
 
 ## PSP環境ユーザー管理 / PSP environment users
 
@@ -154,7 +164,7 @@ Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt
 
 ## Androidストレージ一覧の互換オプション / Optional storage listing compatibility
 
-v0.6.6のNormalDebug APKのみ、Android 11以降で「すべてのファイルへのアクセス」をユーザーが任意で許可できます。通常は許可不要で、従来のSAFを使用します。一覧取得が0件になる端末での検証用です。
+v0.6.6ではNormalDebug APKのみ、v0.9.5からはNormalDebugとNormalOptimizedFullAccessで、Android 11以降に「すべてのファイルへのアクセス」をユーザーが任意で許可できます。通常は許可不要で、従来のSAFを使用します。一覧取得が0件になる端末での検証用です。
 
 1. ExtendのAPKをインストールし、Android設定の「特別なアプリアクセス」→「すべてのファイルへのアクセス」から PPSSPP Extend を選び、必要な場合のみ許可。
 2. アプリを完全終了して再起動し、セーブデータ・FWを再検索。
