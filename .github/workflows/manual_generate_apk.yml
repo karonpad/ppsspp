@@ -22,10 +22,20 @@ on:
         - VRDebug
         - LegacyOptimized
 
+  workflow_call:
+    inputs:
+      fullSource:
+        type: boolean
+        required: false
+        default: false
+      buildVariant:
+        type: string
+        required: true
+
 jobs:
 
   apk:
-    name: Generate ${{ github.event.inputs.buildVariant }} APK
+    name: Generate ${{ inputs.buildVariant }} APK
     runs-on: ubuntu-latest
 
     steps:
@@ -78,10 +88,10 @@ jobs:
           ./gradlew --version
       
       - name: Assemble APK
-        run: ./gradlew assemble${{ github.event.inputs.buildVariant }} --stacktrace
+        run: ./gradlew assemble${{ inputs.buildVariant }} --stacktrace
       
       #- name: Gradle Test
-      #  run: bash ./gradlew test${{ github.event.inputs.buildVariant }}UnitTest --stacktrace
+      #  run: bash ./gradlew test${{ inputs.buildVariant }}UnitTest --stacktrace
       
       - name: Verify Normal APK identity and access policy
         if: startsWith(inputs.buildVariant, 'Normal')

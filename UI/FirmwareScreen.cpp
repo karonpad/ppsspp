@@ -8,6 +8,8 @@
 #include <map>
 #include <cstdlib>
 #include <cerrno>
+#include <cctype>
+#include "Common/File/AndroidContentURI.h"
 #ifdef __ANDROID__
 #ifdef SHARED_LIBZIP
 #include <zip.h>
@@ -1596,6 +1598,71 @@ static bool ReadEnvironmentBackup(const Path &container, std::string *layout, un
 static bool EnvironmentRootEntry(std::string_view name) {
 	return name == "PSP" || name == "PSP-USERS" || name == "ISO-SHARED" || name == "ISO-USER" || name == "ISO";
 }
+// Compare native and external-storage SAF paths by volume and document ID,
+// independently of the granted tree URI. Unknown providers are intentionally
+// rejected as output directories: we cannot prove they are outside the source.
+static std::string BackupStorageKey(const Path &path) {
+	std::string key;
+	if (path.Type() == PathType::CONTENT_URI) {
+		AndroidContentURI uri(path.ToString());
+		if (uri.Provider() != "com.android.externalstorage.documents")
+			return {};
+		const std::string &id = uri.FilePath().empty() ? uri.RootPath() : uri.FilePath();
+		const auto colon = id.find(':');
+		if (colon == std::string::npos || colon == 0)
+			return {};
+		key = "volume:" + id.substr(0, colon) + "/" + id.substr(colon + 1);
+	} else if (path.Type() == PathType::NATIVE) {
+		char *resolved = realpath(path.c_str(), nullptr);
+		if (!resolved)
+			return {};
+		std::string native(resolved);
+		free(resolved);
+		const std::string primary = "/storage/emulated/0";
+		if (native == primary || startsWith(native, primary + "/"))
+			key = "volume:primary/" + (native == primary ? std::string() : native.substr(primary.size() + 1));
+		else if (startsWith(native, "/storage/") && !startsWith(native, "/storage/emulated/")) {
+			const auto slash = native.find('/', 9);
+			key = "volume:" + native.substr(9, slash == std::string::npos ? slash : slash - 9) + "/" +
+				(slash == std::string::npos ? std::string() : native.substr(slash + 1));
+		} else {
+			key = "native:" + native;
+		}
+	} else {
+		return {};
+	}
+	while (key.size() > 1 && key.back() == '/')
+		key.pop_back();
+	std::transform(key.begin(), key.end(), key.begin(), [](unsigned char ch) { return (char)std::tolower(ch); });
+	return key;
+}
+static bool BackupKeyContains(const std::string &parent, const std::string &child) {
+	return !parent.empty() && !child.empty() && (parent == child || startsWith(child, parent + "/"));
+}
+static bool BackupDestinationAllowed(const Path &root, const Path &bank) {
+	if (bank == root / kEnvironmentBackupBank)
+		return true;  // Existing, explicitly excluded legacy bank.
+	if (!MSCopySafeExisting(bank, true))
+		return false;
+	const auto rootKey = BackupStorageKey(root);
+	const auto bankKey = BackupStorageKey(bank);
+	if (rootKey.empty() || bankKey.empty() || bankKey == rootKey)
+		return false;
+	if (!BackupKeyContains(rootKey, bankKey))
+		return true;
+	// A DATA root only copies its managed top-level entries. An independent
+	// sibling of those entries is safe even when the root is the volume root.
+	if (GetPSPFolderOf(root) == root)
+		return false;
+	const std::string relative = bankKey.substr(rootKey.size() + 1);
+	const std::string top = relative.substr(0, relative.find('/'));
+	return top != "psp" && top != "psp-users" && top != "iso-shared" && top != "iso-user" && top != "iso";
+}
+static bool BackupRestoreDestinationAllowed(const Path &from, const Path &bank) {
+	const auto source = BackupStorageKey(from);
+	const auto destination = BackupStorageKey(bank);
+	return !source.empty() && !destination.empty() && !BackupKeyContains(source, destination);
+}
 static bool BackupCopyEntry(const Path &from, const Path &to, const File::FileInfo &info, int depth,
 	CopyProgress *progress, const std::string &relative, BackupNode node, unsigned mask, bool restore) {
 	if (depth > 64 || !MSCopySafeExisting(from, info.isDirectory) || File::Exists(to))
@@ -1621,15 +1688,14 @@ static bool BackupCopyEntry(const Path &from, const Path &to, const File::FileIn
 	progress->EntryDone(true);
 	return true;
 }
-static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, bool restore, CopyProgress *progress, unsigned mask) {
+static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Path &backup, const Path &bank, bool restore, CopyProgress *progress, unsigned mask) {
 	auto *r = new EnvironmentBackupResult();
 	progress->Phase(CopyPhase::Prepare);
 	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
 		r->error = "Configured PSP environment root is unavailable.";
 		return r;
 	}
-	const Path bank = root / kEnvironmentBackupBank;
-	if ((!File::Exists(bank) && !File::CreateDir(bank)) || !MSCopySafeExisting(bank, true)) {
+	if (!BackupDestinationAllowed(root, bank) || (!File::Exists(bank) && !File::CreateDir(bank)) || !MSCopySafeExisting(bank, true)) {
 		r->error = "Cannot open backup bank.";
 		return r;
 	}
@@ -1643,11 +1709,15 @@ static EnvironmentBackupResult *RunEnvironmentBackup(const Path &root, const Pat
 	std::string layout = GetPSPFolderOf(root) == root ? "PSP" : "DATA";
 	Path from = root;
 	if (restore) {
-		if (backup.NavigateUp() != bank || !EnvironmentBackupName(backup.GetFilename()) || !ReadEnvironmentBackup(backup, &layout, &mask)) {
+		if (!ReadEnvironmentBackup(backup, &layout, &mask)) {
 			r->error = "Incomplete or invalid backup.";
 			return r;
 		}
 		from = backup / layout;
+		if (!BackupRestoreDestinationAllowed(from, bank)) {
+			r->error = "Restore destination overlaps source or cannot be verified.";
+			return r;
+		}
 	}
 	r->mask = mask;
 	const auto node = BackupRootNode(layout);
@@ -2023,15 +2093,14 @@ static bool ExtendZipExtractFile(zip_t *zip, const ExtendZipEntry &entry, const 
 	progress->EntryDone(false);
 	return true;
 }
-static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &backup, bool restore, const Path &tempBase, CopyProgress *progress, unsigned mask) {
+static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &backup, const Path &bank, bool restore, const Path &tempBase, CopyProgress *progress, unsigned mask) {
 	auto *r = new EnvironmentBackupResult();
 	progress->Phase(CopyPhase::Prepare);
 	if (!MSCopySafeExisting(root, true) || !MSCopySafeExisting(GetPSPFolderOf(root), true)) {
 		r->error = "PSP root unavailable.";
 		return r;
 	}
-	const Path bank = root / kEnvironmentBackupBank;
-	if ((!File::Exists(bank) && !File::CreateDir(bank)) || !MSCopySafeExisting(bank, true)) {
+	if (!BackupDestinationAllowed(root, bank) || (!File::Exists(bank) && !File::CreateDir(bank)) || !MSCopySafeExisting(bank, true)) {
 		r->error = "Backup bank unavailable.";
 		return r;
 	}
@@ -2041,7 +2110,7 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 		return r;
 	}
 	if (restore) {
-		if (backup.NavigateUp() != bank || !ExtendZipName(backup.GetFilename())) {
+		if (!MSCopySafeExisting(backup, false)) {
 			r->error = "Invalid ZIP selection.";
 			return r;
 		}
@@ -2222,9 +2291,9 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 }
 class EnvironmentBackupPopup : public UI::PopupScreen {
 public:
-	EnvironmentBackupPopup(const Path &root, const Path &backup, bool restore, bool zip = false)
+	EnvironmentBackupPopup(const Path &root, const Path &backup, const Path &bank, bool restore, bool zip = false)
 		: UI::PopupScreen(T(I18NCat::SYSTEM, zip ? (restore ? "ExperimentalZipRestore" : "ExperimentalZipBackup") : (restore ? "ExperimentalEnvironmentRestore" : "ExperimentalEnvironmentBackup")), T(I18NCat::DIALOG, "OK")),
-		  root_(root), backup_(backup), restore_(restore), zip_(zip) { selected_.fill(true); }
+		  root_(root), backup_(backup), bank_(bank), restore_(restore), zip_(zip) { selected_.fill(true); }
 	const char *tag() const override { return "ExtendEnvironmentBackup"; }
 	~EnvironmentBackupPopup() override {
 		if (task_) {
@@ -2262,6 +2331,7 @@ public:
 				content->Add(new TextView(sy->T("ExperimentalPartialBackupHint", "Excluded data is not restored. Boot and combo compatibility is not guaranteed for partial backups."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 			}
 			content->Add(new TextView(sy->T(zip_ ? (restore_ ? "ExperimentalZipRestoreHint" : "ExperimentalZipBackupHint") : (restore_ ? "ExperimentalRestoreHint" : "ExperimentalBackupHint")), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
+			content->Add(new TextView(std::string(sy->T("ExperimentalBackupDestination", "Destination folder")) + ": " + bank_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 			if (restore_) {
 				content->Add(new TextView(backup_.ToVisualString(), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 				content->Add(new TextView(sy->T("ExperimentalPartialRestoreHint", "Partial backups restore only included data. Check missing data before switching."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
@@ -2283,8 +2353,8 @@ public:
 						mask |= 1u << i;
 				progress_ = std::make_shared<CopyProgress>();
 				task_ = Promise<EnvironmentBackupResult *>::Spawn(&g_threadManager,
-					[root = root_, backup = backup_, restore = restore_, zip = zip_, tempBase = g_Config.internalDataDirectory, progress = progress_, mask]() {
-						return zip ? RunEnvironmentZip(root, backup, restore, tempBase, progress.get(), mask) : RunEnvironmentBackup(root, backup, restore, progress.get(), mask);
+					[root = root_, backup = backup_, bank = bank_, restore = restore_, zip = zip_, tempBase = g_Config.internalDataDirectory, progress = progress_, mask]() {
+						return zip ? RunEnvironmentZip(root, backup, bank, restore, tempBase, progress.get(), mask) : RunEnvironmentBackup(root, backup, bank, restore, progress.get(), mask);
 					},
 					TaskType::IO_BLOCKING, TaskPriority::NORMAL);
 				RecreateViews();
@@ -2335,6 +2405,7 @@ protected:
 private:
 	Path root_;
 	Path backup_;
+	Path bank_;
 	bool restore_;
 	bool zip_;
 	std::array<bool, BackupCategoryCount> selected_{};
@@ -2356,7 +2427,7 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore, bool zip) {
 	if (root.empty() || !MSCopySafeExisting(root, true))
 		return;
 	if (!restore) {
-		screenManager()->push(new EnvironmentBackupPopup(root, Path(), false, zip));
+		ChooseEnvironmentBackupDestination(root, Path(), false, zip);
 		return;
 	}
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
@@ -2378,18 +2449,70 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore, bool zip) {
 			}
 		}
 	}
-	if (backups.empty()) {
-		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalNoBackups", "No completed backups found"), 4.0f);
-		return;
-	}
+	// Always offer the system picker, even if the legacy bank is empty.
+	labels.insert(labels.begin(), std::string(sy->T(zip ? "ExperimentalBrowseBackupZIP" : "ExperimentalBrowseBackupFolder", zip ? "Browse for ZIP file" : "Browse for backup folder")));
 	ShowExperimentalChoice(screenManager(), sy->T(zip ? "ExperimentalZipRestore" : "ExperimentalEnvironmentRestore"), labels, -1,
 		[this, root, backups, zip](int index) {
-			if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root ||
-				index < 0 || index >= (int)backups.size())
+			if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root || index < 0 || index > (int)backups.size())
 				return;
-			screenManager()->push(new EnvironmentBackupPopup(root, backups[index], true, zip));
+			if (index != 0) {
+				ChooseEnvironmentBackupDestination(root, backups[index - 1], true, zip);
+				return;
+			}
+			auto sy = GetI18NCategory(I18NCat::SYSTEM);
+			auto picked = [this, root, zip](std::string_view value, int) {
+				if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root)
+					return;
+				const Path source(value);
+				std::string layout;
+				unsigned mask = kBackupAll;
+				if (source.empty() || (zip ? !MSCopySafeExisting(source, false) : !ReadEnvironmentBackup(source, &layout, &mask))) {
+					g_OSD.Show(OSDType::MESSAGE_ERROR, "Invalid or incomplete Extend backup.", 5.0f);
+					return;
+				}
+				ChooseEnvironmentBackupDestination(root, source, true, zip);
+			};
+			if (zip)
+				System_BrowseForFile(GetRequesterToken(), sy->T("ExperimentalBrowseBackupZIP", "Browse for ZIP file"), BrowseFileType::ZIP, picked);
+			else
+				System_BrowseForFolder(GetRequesterToken(), sy->T("ExperimentalBrowseBackupFolder", "Browse for backup folder"), root, picked);
 		});
 #else
+	(void)restore;
+	(void)zip;
+#endif
+}
+
+void FirmwareScreen::ChooseEnvironmentBackupDestination(const Path &root, const Path &backup, bool restore, bool zip) {
+#if defined(__ANDROID__)
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	const std::vector<std::string> labels{
+		std::string(sy->T("ExperimentalDefaultBackupDestination", "Default EXTEND-BACKUPS folder")),
+		std::string(sy->T("ExperimentalBrowseBackupDestination", "Choose another destination folder"))};
+	ShowExperimentalChoice(screenManager(), sy->T("ExperimentalBackupDestination", "Destination folder"), labels, -1,
+		[this, root, backup, restore, zip](int index) {
+			if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root)
+				return;
+			if (index == 0) {
+				screenManager()->push(new EnvironmentBackupPopup(root, backup, root / kEnvironmentBackupBank, restore, zip));
+			} else if (index == 1) {
+				auto sy = GetI18NCategory(I18NCat::SYSTEM);
+				System_BrowseForFolder(GetRequesterToken(), sy->T("ExperimentalBrowseBackupDestination", "Choose another destination folder"), root,
+					[this, root, backup, restore, zip](std::string_view value, int) {
+						if (restartPending_ || PSP_IsInited() || scan_ || GetExperimentalUserPath(1) != root)
+							return;
+						const Path bank(value);
+						if (!BackupDestinationAllowed(root, bank)) {
+							g_OSD.Show(OSDType::MESSAGE_ERROR, "Choose a writable local folder outside managed PSP data.", 5.0f);
+							return;
+						}
+						screenManager()->push(new EnvironmentBackupPopup(root, backup, bank, restore, zip));
+					});
+			}
+		});
+#else
+	(void)root;
+	(void)backup;
 	(void)restore;
 	(void)zip;
 #endif

@@ -64,6 +64,7 @@ private:
 	void ChooseMemstickCopy(bool move);
 	void ChooseISOTransfer(bool move);
 	void ChooseEnvironmentBackup(bool restore, bool zip = false);
+	void ChooseEnvironmentBackupDestination(const Path &root, const Path &backup, bool restore, bool zip);
 	void ChooseCombo();
 	void EditCombo(bool renameOnly);
 	void EditComboNumber(int id, bool renameOnly, bool requireExisting);
