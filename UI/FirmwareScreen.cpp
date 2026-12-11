@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <chrono>
 #include <memory>
 #include <mutex>
@@ -43,6 +44,7 @@
 #include "Common/UI/ViewGroup.h"
 
 #include "Core/Config.h"
+#include "Core/SaveState.h"
 #include "Core/HW/MemoryStick.h"
 #include <functional>
 #include "Core/System.h"
@@ -294,8 +296,11 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(msActions, sy->T("ExperimentalSlotList", "Select saved slot"), [this]() { ChooseSlot(true); });
 	addSlotAction(msActions, sy->T("ExperimentalSlotNumber", "Enter slot number (001-999)"), [this]() { EnterSlot(true); });
 	addSlotAction(msActions, sy->T("ExperimentalRenameSlot", "Rename current slot"), [this]() { RenameSlot(true); });
-	if (ExperimentalUsersAvailable())
-		addSlotAction(msActions, sy->T("ExperimentalMSCopy", "Copy between Memory Sticks"), [this]() { ChooseMemstickCopy(); });
+	if (ExperimentalUsersAvailable()) {
+		addSlotAction(msActions, sy->T("ExperimentalMSCopy", "Copy between Memory Sticks"), [this]() { ChooseMemstickCopy(false); });
+		addSlotAction(msActions, sy->T("ExperimentalMSMove", "Move between Memory Sticks"), [this]() { ChooseMemstickCopy(true); });
+	}
+
 
 	ChoiceGroup *combos = groups->Add(new ChoiceGroup(sy->T("ExperimentalCombos", "Combo profiles")));
 	addSlotAction(combos, sy->T("ExperimentalChooseCombo", "Select combo (restart)"), [this]() { ChooseCombo(); });
@@ -304,6 +309,10 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	addSlotAction(combos, sy->T("ExperimentalDeleteCombo", "Delete combo"), [this]() { RemoveCombo(); });
 
 	ChoiceGroup *tools = groups->Add(new ChoiceGroup(sy->T("ExperimentalEnvironmentTools", "Environment tools")));
+	if (ExperimentalUsersAvailable()) {
+		addSlotAction(tools, sy->T("ExperimentalISOCopy", "Copy between ISO libraries"), [this]() { ChooseISOTransfer(false); });
+		addSlotAction(tools, sy->T("ExperimentalISOMove", "Move between ISO libraries"), [this]() { ChooseISOTransfer(true); });
+	}
 	tools->Add(new Choice(GetI18NCategory(I18NCat::MAINMENU)->T("ExperimentalRestartDiagnosticMenu", "Restart diagnostics")))->OnClick.Add([this](UI::EventParams &) {
 		screenManager()->push(new ExperimentalRestartDiagnosticScreen());
 	});
@@ -731,7 +740,7 @@ namespace {
 
 // Copy only explicitly chosen data directories, never a complete Memory Stick
 // root: slot 001 also contains the slot bank, NAND and shared metadata.
-enum class MSCopyKind { Homebrew, Savedata, ISO };
+enum class MSCopyKind { Homebrew, Savedata, ISO, State };
 struct MSCopyResult {
 	int copied = 0;
 	int skipped = 0;
@@ -743,6 +752,7 @@ static const char *MSCopyTitle(MSCopyKind kind) {
 	case MSCopyKind::Homebrew: return "PSP/GAME";
 	case MSCopyKind::Savedata: return "PSP/SAVEDATA";
 	case MSCopyKind::ISO: return "ISO";
+	case MSCopyKind::State: return "PSP/PPSSPP_STATE";
 	}
 	return "";
 }
@@ -751,6 +761,7 @@ static Path MSCopyPath(const Path &root, MSCopyKind kind) {
 	case MSCopyKind::Homebrew: return GetPSPFolderOf(root) / "GAME";
 	case MSCopyKind::Savedata: return GetPSPFolderOf(root) / "SAVEDATA";
 	case MSCopyKind::ISO: return root / "ISO";
+	case MSCopyKind::State: return GetPSPFolderOf(root) / "PPSSPP_STATE";
 	}
 	return Path();
 }
@@ -769,7 +780,7 @@ static bool MSCopySafeExisting(const Path &path, bool directory) {
 #endif
 }
 // The worker publishes snapshots; the UI never reads mutable worker fields directly.
-enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize, Publish, Skip };
+enum class CopyPhase { Prepare, Listing, Directory, File, Verify, Finalize, Publish, Skip, Compare, Remove };
 using CopyClock = std::chrono::steady_clock;
 struct CopyProgressSnapshot {
 	CopyPhase phase = CopyPhase::Prepare;
@@ -815,6 +826,10 @@ public:
 			++value_.directories;
 		else
 			++value_.files;
+		value_.last = CopyClock::now();
+	}
+	void Heartbeat() {
+		std::lock_guard<std::mutex> lock(mutex_);
 		value_.last = CopyClock::now();
 	}
 	void RootTotal(int total) {
@@ -918,6 +933,8 @@ static const char *CopyPhaseKey(CopyPhase phase) {
 	case CopyPhase::Finalize: return "ExperimentalBackupPhaseFinalize";
 	case CopyPhase::Publish: return "ExperimentalMSCopyPhasePublish";
 	case CopyPhase::Skip: return "ExperimentalMSCopyPhaseSkip";
+	case CopyPhase::Compare: return "ExperimentalMSMoveCompare";
+	case CopyPhase::Remove: return "ExperimentalMSMoveRemove";
 	}
 	return "ExperimentalBackupPhasePrepare";
 }
@@ -954,9 +971,16 @@ struct MSCopyListing {
 static bool MSCopyIgnored(std::string_view name) {
 	return name == ".nomedia" || name.substr(0, 19) == ".experimental-copy-";
 }
-static MSCopyListing *ListMSCopyEntries(const Path &root, MSCopyKind kind) {
+static bool StateMainFile(std::string_view name) {
+	return name.size() > 5 && name.substr(name.size() - 5) == ".ppst" &&
+		name != "load_undo.ppst" && !(name.size() >= 10 && name.substr(name.size() - 10) == ".undo.ppst");
+}
+static Path TransferPath(const Path &root, MSCopyKind kind, bool direct) {
+	return direct ? root : MSCopyPath(root, kind);
+}
+static MSCopyListing *ListMSCopyEntries(const Path &root, MSCopyKind kind, bool direct) {
 	auto *result = new MSCopyListing();
-	const Path from = MSCopyPath(root, kind);
+	const Path from = TransferPath(root, kind, direct);
 	std::vector<File::FileInfo> entries;
 	if (!MSCopySafeExisting(root, true) ||
 		(kind != MSCopyKind::ISO && !MSCopySafeExisting(GetPSPFolderOf(root), true)) ||
@@ -966,7 +990,7 @@ static MSCopyListing *ListMSCopyEntries(const Path &root, MSCopyKind kind) {
 		return result;
 	}
 	for (const auto &entry : entries) {
-		if (MSCopyIgnored(entry.name))
+		if (MSCopyIgnored(entry.name) || (kind == MSCopyKind::State && (entry.isDirectory || !StateMainFile(entry.name))))
 			continue;
 		if (!IsSafePathComponent(entry.name)) {
 			result->error = "Unsafe source entry";
@@ -986,14 +1010,190 @@ static MSCopyListing *ListMSCopyEntries(const Path &root, MSCopyKind kind) {
 	return result;
 }
 
+// Reject aliases/ancestor layouts as far as the managed Path API can identify them.
+static bool TransferContains(const Path &parent, Path child) {
+	for (int i = 0; i < 128; ++i) {
+		if (parent == child)
+			return true;
+		if (!child.CanNavigateUp())
+			return false;
+		const Path next = child.NavigateUp();
+		if (next == child)
+			return false;
+		child = next;
+	}
+	return true;
+}
+static bool TransferNameExists(const Path &dir, const std::string &name, const std::vector<File::FileInfo> &listing) {
+	return File::Exists(dir / name) || std::any_of(listing.begin(), listing.end(), [&](const File::FileInfo &f) { return f.name == name; });
+}
+static Path TransferStage(const Path &to, const std::vector<File::FileInfo> &listing, int &serial) {
+	for (int attempts = 0; attempts < 10000; ++attempts) {
+		const std::string name = StringFromFormat(".experimental-copy-%08d", ++serial);
+		if (!TransferNameExists(to, name, listing))
+			return to / name;
+	}
+	return Path();
+}
+// Compare bytes from the published copy, not merely the size or buffered write.
+static bool TransferEqualFile(const Path &a, const Path &b, CopyProgress *progress, uint64_t expected) {
+	if (!MSCopySafeExisting(a, false) || !MSCopySafeExisting(b, false))
+		return false;
+	FILE *left = File::OpenCFile(a, "rb");
+	if (!left)
+		return false;
+	FILE *right = File::OpenCFile(b, "rb");
+	if (!right) {
+		fclose(left);
+		return false;
+	}
+	std::vector<char> x(256 * 1024), y(x.size());
+	uint64_t total = 0;
+	bool ok = true;
+	for (;;) {
+		const size_t n = fread(x.data(), 1, x.size(), left);
+		const size_t m = fread(y.data(), 1, y.size(), right);
+		if (n != m || memcmp(x.data(), y.data(), n) != 0 || ferror(left) || ferror(right)) {
+			ok = false;
+			break;
+		}
+		total += n;
+		progress->Heartbeat();
+		if (n < x.size()) {
+			ok = feof(left) && feof(right);
+			break;
+		}
+	}
+	if (fclose(left) != 0)
+		ok = false;
+	if (fclose(right) != 0)
+		ok = false;
+	return ok && total == expected;
+}
+struct TransferVerifiedEntry {
+	Path source;
+	Path target;
+	File::FileInfo info;
+};
+// Build an exact post-order removal list only if both trees match completely.
+static bool TransferVerifyTree(const Path &from, const Path &to, const File::FileInfo &info,
+	int depth, CopyProgress *progress, std::vector<TransferVerifiedEntry> *verified, const std::string &relative) {
+	if (depth > 64 || !MSCopySafeExisting(from, info.isDirectory) || !MSCopySafeExisting(to, info.isDirectory))
+		return false;
+	progress->Phase(CopyPhase::Compare, relative);
+	File::FileInfo fresh;
+	if (!File::GetFileInfo(from, &fresh) || !fresh.exists || fresh.isDirectory != info.isDirectory ||
+		(!info.isDirectory && (fresh.size != info.size || fresh.mtime != info.mtime)))
+		return false;
+	if (!info.isDirectory) {
+		if (!TransferEqualFile(from, to, progress, info.size))
+			return false;
+	} else {
+		std::vector<File::FileInfo> a, b;
+		if (!File::GetFilesInDir(from, &a, nullptr, File::GETFILES_GETHIDDEN) ||
+			!File::GetFilesInDir(to, &b, nullptr, File::GETFILES_GETHIDDEN) || a.size() != b.size())
+			return false;
+		for (const auto &child : a) {
+			const auto match = [&](const File::FileInfo &f) { return f.name == child.name; };
+			if (!IsSafePathComponent(child.name) || std::count_if(a.begin(), a.end(), match) != 1 ||
+				std::count_if(b.begin(), b.end(), match) != 1 ||
+				!TransferVerifyTree(from / child.name, to / child.name, child, depth + 1, progress, verified, relative + "/" + child.name))
+				return false;
+		}
+	}
+	verified->push_back({from, to, fresh});
+	return true;
+}
+static bool TransferRemoveVerified(const std::vector<TransferVerifiedEntry> &verified, CopyProgress *progress) {
+	// Never use recursive delete: an unverified newly added file must survive.
+	for (const auto &entry : verified) {
+		progress->Phase(CopyPhase::Remove, entry.source.GetFilename());
+		if (!MSCopySafeExisting(entry.source, entry.info.isDirectory) || !MSCopySafeExisting(entry.target, entry.info.isDirectory))
+			return false;
+		if (entry.info.isDirectory) {
+			std::vector<File::FileInfo> remaining;
+			if (!File::GetFilesInDir(entry.source, &remaining, nullptr, File::GETFILES_GETHIDDEN) || !remaining.empty() ||
+				!File::DeleteDir(entry.source) || File::Exists(entry.source))
+				return false;
+		} else {
+			File::FileInfo fresh;
+			if (!File::GetFileInfo(entry.source, &fresh) || fresh.size != entry.info.size || fresh.mtime != entry.info.mtime ||
+				!File::Delete(entry.source) || File::Exists(entry.source))
+				return false;
+		}
+		progress->Heartbeat();
+	}
+	return true;
+}
+// A state is a logical bundle. Publish companions before the main .ppst,
+// and skip if any target filename in that slot is already occupied.
+static bool CopyStateBundle(const Path &from, const Path &to, const File::FileInfo &main,
+	const std::vector<File::FileInfo> &sourceListing, int &serial, CopyProgress *progress, MSCopyResult *result) {
+	const auto companions = SaveState::GetCompanionFilePaths(from / main.name);
+	std::vector<std::string> reserved{main.name};
+	std::vector<File::FileInfo> files;
+	for (const auto &path : companions) {
+		const std::string name = path.GetFilename();
+		if (!IsSafePathComponent(name))
+			return false;
+		reserved.push_back(name);
+		const auto match = [&](const File::FileInfo &f) { return f.name == name; };
+		const auto it = std::find_if(sourceListing.begin(), sourceListing.end(), match);
+		if (std::count_if(sourceListing.begin(), sourceListing.end(), match) > 1)
+			return false;
+		if (it != sourceListing.end() || File::Exists(path)) {
+			File::FileInfo info;
+			if (!MSCopySafeExisting(path, false) || !File::GetFileInfo(path, &info))
+				return false;
+			info.name = name;
+			files.push_back(info);
+		}
+	}
+	const std::string stem = main.name.substr(0, main.name.size() - 5);
+	reserved.push_back(stem + ".undo.ppst");
+	reserved.push_back(stem + ".undo.jpg");
+	files.push_back(main);
+	std::vector<File::FileInfo> dest;
+	if (!File::GetFilesInDir(to, &dest, nullptr, File::GETFILES_GETHIDDEN))
+		return false;
+	for (const auto &name : reserved) {
+		if (TransferNameExists(to, name, dest)) {
+			progress->Phase(CopyPhase::Skip, main.name);
+			++result->skipped;
+			return true;
+		}
+	}
+	std::vector<Path> stages;
+	for (const auto &file : files) {
+		const Path stage = TransferStage(to, dest, serial);
+		if (stage.empty() || !MSCopyFile(from / file.name, stage, file.size, progress, std::string("PPSSPP_STATE/") + file.name))
+			return false;
+		stages.push_back(stage);
+	}
+	if (!File::GetFilesInDir(to, &dest, nullptr, File::GETFILES_GETHIDDEN))
+		return false;
+	for (const auto &name : reserved)
+		if (TransferNameExists(to, name, dest))
+			return false;
+	for (size_t i = 0; i < files.size(); ++i) {
+		const Path target = to / files[i].name;
+		progress->Phase(CopyPhase::Publish, files[i].name);
+		if (File::Exists(target) || !File::Rename(stages[i], target) ||
+			!MSCopySafeExisting(target, false) || File::GetFileSize(target) != files[i].size)
+			return false;
+	}
+	++result->copied;
+	return true;
+}
 static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, MSCopyKind kind,
-	const std::vector<File::FileInfo> &selected, CopyProgress *progress) {
+	const std::vector<File::FileInfo> &selected, CopyProgress *progress, bool move, bool direct) {
 	auto *result = new MSCopyResult();
 	progress->Phase(CopyPhase::Prepare);
 	progress->RootTotal((int)selected.size());
-	const Path from = MSCopyPath(sourceRoot, kind);
-	const Path to = MSCopyPath(targetRoot, kind);
-	if (selected.empty() || sourceRoot == targetRoot || from == to ||
+	const Path from = TransferPath(sourceRoot, kind, direct);
+	const Path to = TransferPath(targetRoot, kind, direct);
+	if (selected.empty() || (move && kind == MSCopyKind::State) || (direct && kind != MSCopyKind::ISO) ||
+		sourceRoot == targetRoot || TransferContains(from, to) || TransferContains(to, from) ||
 		!MSCopySafeExisting(sourceRoot, true) || !MSCopySafeExisting(targetRoot, true) ||
 		(kind != MSCopyKind::ISO && !MSCopySafeExisting(GetPSPFolderOf(sourceRoot), true)) ||
 		!MSCopySafeExisting(from, true)) {
@@ -1039,6 +1239,14 @@ static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, M
 	int serial = 0;
 	for (const auto &entry : selected) {
 		const std::string relative = std::string(MSCopyTitle(kind)) + "/" + entry.name;
+		if (kind == MSCopyKind::State) {
+			if (!StateMainFile(entry.name) || !CopyStateBundle(from, to, entry, entries, serial, progress, result)) {
+				result->error = "State bundle copy failed; source kept: " + entry.name;
+				break;
+			}
+			progress->RootDone();
+			continue;
+		}
 		const Path finalPath = to / entry.name;
 		if (File::Exists(finalPath) || std::any_of(destination.begin(), destination.end(),
 			[&](const File::FileInfo &f) { return f.name == entry.name; })) {
@@ -1069,6 +1277,17 @@ static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, M
 			result->error = "Could not publish copy: " + entry.name;
 			break;
 		}
+		if (move) {
+			std::vector<TransferVerifiedEntry> verified;
+			if (!TransferVerifyTree(from / entry.name, finalPath, entry, 0, progress, &verified, relative)) {
+				result->error = "Destination verification failed; source kept: " + entry.name;
+				break;
+			}
+			if (!TransferRemoveVerified(verified, progress)) {
+				result->error = "Source cleanup incomplete; verified destination kept: " + entry.name;
+				break;
+			}
+		}
 		++result->copied;
 		progress->RootDone();
 	}
@@ -1079,11 +1298,14 @@ static MSCopyResult *RunMSCopy(const Path &sourceRoot, const Path &targetRoot, M
 // Keep the modal open until the running task has completed.
 class MSCopyPopup : public UI::PopupScreen {
 public:
-	MSCopyPopup(const Path &source, const Path &target, int sourceId, int targetId, MSCopyKind kind)
-		: UI::PopupScreen(T(I18NCat::SYSTEM, "ExperimentalMSCopy"), T(I18NCat::DIALOG, "OK")),
-		  source_(source), target_(target), sourceId_(sourceId), targetId_(targetId), kind_(kind) {
+	MSCopyPopup(const Path &source, const Path &target, int sourceId, int targetId, MSCopyKind kind,
+		bool move = false, bool direct = false, std::string route = {})
+		: UI::PopupScreen(T(I18NCat::SYSTEM, move ? "ExperimentalMSMove" : "ExperimentalMSCopy"), T(I18NCat::DIALOG, "OK")),
+		  source_(source), target_(target), sourceId_(sourceId), targetId_(targetId), kind_(kind), move_(move), direct_(direct), route_(std::move(route)) {
+		if (kind == MSCopyKind::State)
+			SaveState::WaitForWorker();
 		listTask_ = Promise<MSCopyListing *>::Spawn(&g_threadManager,
-			[source, kind]() { return ListMSCopyEntries(source, kind); }, TaskType::IO_BLOCKING, TaskPriority::NORMAL);
+			[source, kind, direct]() { return ListMSCopyEntries(source, kind, direct); }, TaskType::IO_BLOCKING, TaskPriority::NORMAL);
 	}
 	const char *tag() const override { return "ExperimentalMSCopy"; }
 	~MSCopyPopup() override {
@@ -1102,13 +1324,13 @@ public:
 		progressText_ = nullptr;
 		countText_ = nullptr;
 		startChoice_ = nullptr;
-		parent->Add(new TextView(StringFromFormat("MS %03d -> MS %03d  %s", sourceId_, targetId_, MSCopyTitle(kind_)), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+		parent->Add(new TextView(direct_ ? route_ : StringFromFormat("MS %03d -> MS %03d  %s", sourceId_, targetId_, MSCopyTitle(kind_)), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 		if (listTask_) {
 			parent->Add(new TextView(sy->T("ExperimentalMSCopyListing", "Reading source data list..."), ALIGN_LEFT | FLAG_WRAP_TEXT, false));
 		} else if (task_) {
 			auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
 			auto *content = scroll->Add(new LinearLayout(ORIENT_VERTICAL));
-			content->Add(new TextView(sy->T("ExperimentalMSCopyRunning", "Copying data. Keep PPSSPP open."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			content->Add(new TextView(sy->T(move_ ? "ExperimentalMSMoveRunning" : "ExperimentalMSCopyRunning"), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 			progressText_ = content->Add(new TextView(EnvironmentProgressText(progress_->Read(), true), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
 		} else if (finished_) {
 			auto *scroll = parent->Add(new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, 1.0f)));
@@ -1135,9 +1357,10 @@ public:
 					UpdateSelection();
 				});
 			}
-			parent->Add(new TextView(sy->T("ExperimentalMSCopyHint", "Existing destination entries are skipped as a whole. Source data is kept."), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
-			startChoice_ = parent->Add(new Choice(sy->T("ExperimentalMSCopyStart", "Start copy")));
+			parent->Add(new TextView(sy->T(move_ ? "ExperimentalMSMoveHint" : (kind_ == MSCopyKind::State ? "ExperimentalStateCopyHint" : "ExperimentalMSCopyHint")), ALIGN_LEFT | FLAG_WRAP_TEXT, true));
+			startChoice_ = parent->Add(new Choice(sy->T(move_ ? "ExperimentalMSMoveStart" : "ExperimentalMSCopyStart")));
 			startChoice_->OnClick.Add([this](UI::EventParams &) {
+				auto sy = GetI18NCategory(I18NCat::SYSTEM);
 				if (listTask_ || task_ || finished_ || PSP_IsInited())
 					return;
 				std::vector<File::FileInfo> selected;
@@ -1147,13 +1370,16 @@ public:
 				}
 				if (selected.empty())
 					return;
-				selectedCount_ = (int)selected.size();
-				progress_ = std::make_shared<CopyProgress>();
-				task_ = Promise<MSCopyResult *>::Spawn(&g_threadManager,
-					[source = source_, target = target_, kind = kind_, selected = std::move(selected), progress = progress_]() {
-						return RunMSCopy(source, target, kind, selected, progress.get());
-					}, TaskType::IO_BLOCKING, TaskPriority::NORMAL);
-				RecreateViews();
+				if (move_) {
+					auto di = GetI18NCategory(I18NCat::DIALOG);
+					screenManager()->push(new UI::MessagePopupScreen(sy->T("ExperimentalMSMove"), sy->T("ExperimentalMSMoveConfirm"),
+						di->T("OK"), di->T("Cancel"), [this, selected](bool yes) {
+							if (yes)
+								StartTransfer(selected);
+						}));
+				} else {
+					StartTransfer(selected);
+				}
 			});
 			UpdateSelection();
 		}
@@ -1191,11 +1417,11 @@ protected:
 			return;
 		}
 		status_ = StringFromFormat("%s: %d\n%s: %d\n%s: %d", std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopySelected")).c_str(), selectedCount_,
-			std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyCopied")).c_str(), result->copied,
+			std::string(T(I18NCat::SYSTEM, move_ ? "ExperimentalMSMoved" : "ExperimentalMSCopyCopied")).c_str(), result->copied,
 			std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopySkipped")).c_str(), result->skipped);
 		if (!result->error.empty()) {
 			status_ += "\n" + std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyFailed")) + "\n" + result->error;
-			status_ += "\n" + std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyPartial"));
+			status_ += "\n" + std::string(T(I18NCat::SYSTEM, move_ ? "ExperimentalMSMovePartial" : "ExperimentalMSCopyPartial"));
 		}
 		delete result;
 		delete task_;
@@ -1204,6 +1430,17 @@ protected:
 		RecreateViews();
 	}
 private:
+	void StartTransfer(const std::vector<File::FileInfo> &selected) {
+		if (listTask_ || task_ || finished_ || PSP_IsInited() || selected.empty())
+			return;
+		selectedCount_ = (int)selected.size();
+		progress_ = std::make_shared<CopyProgress>();
+		task_ = Promise<MSCopyResult *>::Spawn(&g_threadManager,
+			[source = source_, target = target_, kind = kind_, selected, progress = progress_, move = move_, direct = direct_]() {
+				return RunMSCopy(source, target, kind, selected, progress.get(), move, direct);
+			}, TaskType::IO_BLOCKING, TaskPriority::NORMAL);
+		RecreateViews();
+	}
 	void UpdateSelection() {
 		const auto count = std::count_if(entries_.begin(), entries_.end(), [](const MSCopySelection &entry) { return entry.selected; });
 		if (countText_)
@@ -1216,6 +1453,9 @@ private:
 	int sourceId_;
 	int targetId_;
 	MSCopyKind kind_;
+	bool move_;
+	bool direct_;
+	std::string route_;
 	Promise<MSCopyListing *> *listTask_ = nullptr;
 	Promise<MSCopyResult *> *task_ = nullptr;
 	std::vector<MSCopySelection> entries_;
@@ -1488,7 +1728,7 @@ void FirmwareScreen::ChooseEnvironmentBackup(bool restore) {
 #endif
 }
 
-void FirmwareScreen::ChooseMemstickCopy() {
+void FirmwareScreen::ChooseMemstickCopy(bool move) {
 	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
 		return;
 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
@@ -1507,7 +1747,7 @@ void FirmwareScreen::ChooseMemstickCopy() {
 	const int user = GetExperimentalUser();
 	const Path base = GetExperimentalMemstickBase();
 	ShowExperimentalChoice(screenManager(), sy->T("ExperimentalMSCopySource", "Select source Memory Stick"), labels, -1,
-		[this, slots, labels, user, base](int index) {
+		[this, slots, labels, user, base, move](int index) {
 		if (restartPending_ || PSP_IsInited() || GetExperimentalUser() != user || GetExperimentalMemstickBase() != base ||
 			index < 0 || index >= (int)slots.size())
 			return;
@@ -1517,26 +1757,69 @@ void FirmwareScreen::ChooseMemstickCopy() {
 		targets.erase(targets.begin() + index);
 		targetLabels.erase(targetLabels.begin() + index);
 		ShowExperimentalChoice(screenManager(), T(I18NCat::SYSTEM, "ExperimentalMSCopyTarget"), targetLabels, -1,
-			[this, targets, source, user, base](int targetIndex) {
+			[this, targets, source, user, base, move](int targetIndex) {
 			if (restartPending_ || PSP_IsInited() || GetExperimentalUser() != user || GetExperimentalMemstickBase() != base ||
 				targetIndex < 0 || targetIndex >= (int)targets.size())
 				return;
 			const int target = targets[targetIndex];
-			const std::vector<std::string> categories = {
+			std::vector<std::string> categories = {
 				"PSP/GAME - " + std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopyHomebrew")),
 				"PSP/SAVEDATA - " + std::string(T(I18NCat::SYSTEM, "ExperimentalMSCopySavedata")),
 				"ISO",
 			};
+			if (!move)
+				categories.push_back("PPSSPP_STATE - " + std::string(T(I18NCat::SYSTEM, "ExperimentalStateCopy")));
 			ShowExperimentalChoice(screenManager(), T(I18NCat::SYSTEM, "ExperimentalMSCopyCategory"), categories, -1,
-				[this, source, target, user, base](int category) {
+				[this, source, target, user, base, move](int category) {
 				if (restartPending_ || PSP_IsInited() || GetExperimentalUser() != user || GetExperimentalMemstickBase() != base ||
-					category < 0 || category > 2)
+					category < 0 || category > (move ? 2 : 3))
 					return;
 				screenManager()->push(new MSCopyPopup(GetExperimentalMemstickSlotPath(source),
-					GetExperimentalMemstickSlotPath(target), source, target, static_cast<MSCopyKind>(category)));
+					GetExperimentalMemstickSlotPath(target), source, target, static_cast<MSCopyKind>(category), move));
 			});
 		});
 	});
+}
+
+void FirmwareScreen::ChooseISOTransfer(bool move) {
+	if (restartPending_ || PSP_IsInited() || scan_ || !ExperimentalUsersAvailable())
+		return;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	std::vector<Path> paths;
+	std::vector<std::string> labels;
+	auto add = [&](const Path &path, std::string label) {
+		if (!path.empty() && MSCopySafeExisting(path, true) && std::find(paths.begin(), paths.end(), path) == paths.end()) {
+			paths.push_back(path);
+			labels.push_back(std::move(label));
+		}
+	};
+	add(GetExperimentalISOPath(ExperimentalISOFolder::Shared), std::string(sy->T("ExperimentalISOShared", "Shared ISO")));
+	add(GetExperimentalISOPath(ExperimentalISOFolder::User), std::string(sy->T("ExperimentalISOUser", "User ISO")));
+	for (int id : ListExperimentalSlots(ExperimentalSlotKind::Memstick))
+		add(GetExperimentalMemstickSlotPath(id) / "ISO", StringFromFormat("MS %03d - %s", id, GetExperimentalSlotName(ExperimentalSlotKind::Memstick, id).c_str()));
+	if (paths.size() < 2) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, sy->T("ExperimentalISONeedFolders", "Create at least two ISO folders first"), 4.0f);
+		return;
+	}
+	const int user = GetExperimentalUser();
+	const Path base = GetExperimentalMemstickBase();
+	ShowExperimentalChoice(screenManager(), sy->T("ExperimentalISOSource", "Choose source ISO library"), labels, -1,
+		[this, paths, labels, user, base, move](int source) {
+			if (restartPending_ || PSP_IsInited() || scan_ || user != GetExperimentalUser() || base != GetExperimentalMemstickBase() ||
+				source < 0 || source >= (int)paths.size())
+				return;
+			std::vector<Path> targets = paths;
+			std::vector<std::string> names = labels;
+			targets.erase(targets.begin() + source);
+			names.erase(names.begin() + source);
+			ShowExperimentalChoice(screenManager(), T(I18NCat::SYSTEM, "ExperimentalISOTarget"), names, -1,
+				[this, targets, names, sourcePath = paths[source], sourceName = labels[source], user, base, move](int target) {
+					if (restartPending_ || PSP_IsInited() || scan_ || user != GetExperimentalUser() || base != GetExperimentalMemstickBase() ||
+						target < 0 || target >= (int)targets.size())
+						return;
+					screenManager()->push(new MSCopyPopup(sourcePath, targets[target], 0, 0, MSCopyKind::ISO, move, true, sourceName + " -> " + names[target]));
+				});
+		});
 }
 
 void FirmwareScreen::SwitchMemstickSlot(int slot) {

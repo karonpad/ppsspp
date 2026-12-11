@@ -61,7 +61,8 @@ private:
 	void EnterSlot(bool memstick);
 	void RenameSlot(bool memstick);
 	void SwitchMemstickSlot(int slot);
-	void ChooseMemstickCopy();
+	void ChooseMemstickCopy(bool move);
+	void ChooseISOTransfer(bool move);
 	void ChooseEnvironmentBackup(bool restore);
 	void ChooseCombo();
 	void EditCombo(bool renameOnly);
