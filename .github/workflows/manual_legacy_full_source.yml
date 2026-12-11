@@ -1,0 +1,105 @@
+name: Generate v0.8.3 Full Source
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Archive exact legacy source and recursive submodules
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      LEGACY_SHA: 093cc67a5a5ae1c1c6b1872b199e0bb9299ccc55
+      SOURCE_DIR: PPSSPP-Experimental-VSH-v0.8.3
+    steps:
+      - name: Check out the original v0.8.3 APK source
+        uses: actions/checkout@v7
+        with:
+          ref: 093cc67a5a5ae1c1c6b1872b199e0bb9299ccc55
+          path: PPSSPP-Experimental-VSH-v0.8.3
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Verify exact source and submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          test "$(git rev-parse HEAD)" = "$LEGACY_SHA"
+          test "$(sed -n '1p' EXPERIMENTAL_VERSION.txt)" = "0.8.3"
+          test "$(sed -n '2p' EXPERIMENTAL_VERSION.txt)" = "130000083"
+          git submodule status --recursive | tee "$RUNNER_TEMP/legacy-submodules.txt"
+          if grep -Eq '^[+-U]' "$RUNNER_TEMP/legacy-submodules.txt"; then
+            echo "Uninitialized or mismatched submodule" >&2
+            exit 1
+          fi
+          test "$(git ls-files --stage | awk '$1 == "160000" {n++} END {print n+0}')" -eq 21
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git submodule foreach --recursive 'test -z "$(git status --porcelain --untracked-files=all)"'
+
+      - name: Create source archive and provenance manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/legacy-source"
+          out="$RUNNER_TEMP/legacy-source"
+          archive="${SOURCE_DIR}-FullSource.zip"
+          # A fresh checkout contains tracked source and checked-out submodules.
+          # Preserve hidden source files and symlinks; exclude Git metadata only.
+          zip -q -r -y "$out/$archive" "$SOURCE_DIR" -x '*/.git' '*/.git/*'
+          unzip -tq "$out/$archive"
+          python3 - "$out/$archive" "$SOURCE_DIR" <<'PY'
+          import subprocess, sys, zipfile, os
+          from pathlib import Path
+          archive, root = sys.argv[1:]
+          root_path = Path(root).resolve()
+          with zipfile.ZipFile(archive) as z:
+              names = set(z.namelist())
+              if any(".git" in name.split("/") for name in names):
+                  raise SystemExit("Unexpected Git metadata")
+              def verify(repo):
+                  files = subprocess.check_output(
+                      ["git", "-C", str(repo), "ls-files", "--stage", "-z"])
+                  for row in files.split(b"\0"):
+                      if not row:
+                          continue
+                      metadata, raw = row.split(b"\t", 1)
+                      mode, oid, stage = metadata.split()
+                      if stage != b"0":
+                          raise SystemExit("Unmerged index entry")
+                      p = repo / os.fsdecode(raw)
+                      if mode == b"160000":
+                          actual = subprocess.check_output(
+                              ["git", "-C", str(p), "rev-parse", "HEAD"]).strip()
+                          if actual != oid:
+                              raise SystemExit(f"Submodule mismatch: {p}")
+                          verify(p)
+                      else:
+                          name = root + "/" + p.relative_to(root_path).as_posix()
+                          if name not in names:
+                              raise SystemExit(f"Missing tracked file: {name}")
+              verify(root_path)
+              print("All tracked files and recursive submodules are present.")
+          PY
+          {
+            printf 'PPSSPP Experimental VSH v0.8.3\nSource commit: %s\nAndroid version code: 130000083\n' "$LEGACY_SHA"
+            printf 'Source repository: https://github.com/karonpad/ppsspp\n'
+            printf 'Build variant of distributed legacy APK: NormalDebug\n'
+            printf '\nRecursive submodule revisions:\n'
+            cat "$RUNNER_TEMP/legacy-submodules.txt"
+            printf '\nTo obtain original Git history and build metadata:\n'
+            printf 'git clone https://github.com/karonpad/ppsspp.git\ncd ppsspp\ngit checkout %s\ngit submodule update --init --recursive\n' "$LEGACY_SHA"
+          } > "$out/SOURCE-INFO.txt"
+          (cd "$out" && sha256sum "$archive" SOURCE-INFO.txt > SHA256SUMS.txt)
+
+      - name: Upload full source archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: PPSSPP-Experimental-VSH-v0.8.3-FullSource
+          path: ${{ runner.temp }}/legacy-source/
+          if-no-files-found: error
+          compression-level: 0
