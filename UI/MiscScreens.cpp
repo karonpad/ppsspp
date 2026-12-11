@@ -48,6 +48,7 @@
 #include "Core/MIPS/JitCommon/JitCommon.h"
 #include "Core/HLE/sceUtility.h"
 #include "Core/Util/RecentFiles.h"
+#include "Core/Util/PathUtil.h"
 #include "GPU/GPUState.h"
 #include "GPU/Common/PostShader.h"
 
@@ -628,6 +629,7 @@ void ExperimentalAboutScreen::CreateDialogViews(UI::ViewGroup *parent) {
 	add(mm->T("ExperimentalAboutRun", "GitHub Actions run"), EXPERIMENTAL_CI_RUN);
 	add(mm->T("ExperimentalAboutDirty", "Modified tracked files at configuration"), EXPERIMENTAL_SOURCE_DIRTY);
 	add(mm->T("ExperimentalAboutLicense", "License"), "GPL-2.0-or-later");
+	add(mm->T("ExperimentalAboutRestartDiagnostic", "Last game combo restart diagnostic"), GetExperimentalRestartDiagnostic());
 
 	ChoiceGroup *links = groups->Add(new ChoiceGroup());
 	if (System_GetPropertyBool(SYSPROP_CAN_LAUNCH_URL)) {

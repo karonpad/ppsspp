@@ -64,6 +64,7 @@ private:
 	void ChooseMemstickCopy();
 	void ChooseCombo();
 	void EditCombo(bool renameOnly);
+	void EditComboNumber(int id, bool renameOnly, bool requireExisting);
 	void RemoveCombo();
 	void ActivateCombo(int id);
 	bool restartPending_ = false;

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <mutex>
 #include <string_view>
 
 #include "Common/File/Path.h"
@@ -1147,10 +1148,49 @@ struct ExperimentalGameBoot {
 	int user = 0;
 	int entry = 0;
 	ExperimentalCombo combo;
+	uint64_t initSerial = 0;
+	uint64_t shutdownSerial = 0;
 };
 static ExperimentalGameBoot experimentalGameBoot;
+static std::mutex experimentalRestartMutex;
+static uint64_t experimentalInitSerial = 0;
+static uint64_t experimentalShutdownSerial = 0;
+static std::string experimentalRestartReport;
+static std::string experimentalRestartOutcome;
+
+void MarkExperimentalNativeInit() {
+	std::lock_guard<std::mutex> lock(experimentalRestartMutex);
+	++experimentalInitSerial;
+}
+void MarkExperimentalNativeShutdown() {
+	std::lock_guard<std::mutex> lock(experimentalRestartMutex);
+	++experimentalShutdownSerial;
+}
+std::string GetExperimentalRestartDiagnostic() {
+	std::lock_guard<std::mutex> lock(experimentalRestartMutex);
+	std::string report = StringFromFormat("NativeInit: %llu / NativeShutdown completed: %llu",
+		(unsigned long long)experimentalInitSerial, (unsigned long long)experimentalShutdownSerial);
+	if (!experimentalRestartReport.empty())
+		report += "\n" + experimentalRestartReport + "\n" + experimentalRestartOutcome;
+	else
+		report += "\nNo game combo restart recorded in this process.";
+	return report;
+}
+void RecordExperimentalGameBootOutcome(std::string_view outcome) {
+	std::lock_guard<std::mutex> lock(experimentalRestartMutex);
+	experimentalRestartOutcome = std::string(outcome);
+	INFO_LOG(Log::System, "Extend combo restart: %s; %s", experimentalRestartReport.c_str(), experimentalRestartOutcome.c_str());
+}
 
 void QueueExperimentalGameBoot(const Path &path, std::string_view gameId, int entryId, const ExperimentalCombo &combo) {
+	std::lock_guard<std::mutex> lock(experimentalRestartMutex);
+	experimentalGameBoot.initSerial = experimentalInitSerial;
+	experimentalGameBoot.shutdownSerial = experimentalShutdownSerial;
+	experimentalRestartReport = StringFromFormat("Before: U%03d C%03d N%03d MS%03d\nRequested: U%03d C%03d N%03d MS%03d\nGame: %.*s / profile %03d",
+		GetExperimentalUser(), GetExperimentalActiveCombo(), GetExperimentalNandSlot(), GetExperimentalMemstickSlot(),
+		GetExperimentalUser(), combo.id, combo.nand, combo.memstick, (int)gameId.size(), gameId.data(), entryId);
+	experimentalRestartOutcome = "Restart requested; awaiting native shutdown and init.";
+	INFO_LOG(Log::System, "Extend combo restart requested: %s", experimentalRestartReport.c_str());
 	experimentalGameBoot.path = path;
 	experimentalGameBoot.base = GetExperimentalMemstickBase();
 	experimentalGameBoot.gameId = std::string(gameId);
@@ -1160,10 +1200,25 @@ void QueueExperimentalGameBoot(const Path &path, std::string_view gameId, int en
 }
 
 Path TakeExperimentalGameBoot(std::string *error) {
-	const ExperimentalGameBoot pending = experimentalGameBoot;
-	experimentalGameBoot = {};
-	if (pending.path.empty())
+	ExperimentalGameBoot pending;
+	bool lifecycleOK = false;
+	{
+		std::lock_guard<std::mutex> lock(experimentalRestartMutex);
+		pending = experimentalGameBoot;
+		experimentalGameBoot = {};
+		if (pending.path.empty())
+			return Path();
+		lifecycleOK = experimentalInitSerial == pending.initSerial + 1 &&
+			experimentalShutdownSerial == pending.shutdownSerial + 1;
+		experimentalRestartReport += StringFromFormat("\nAfter: U%03d C%03d N%03d MS%03d\nNativeInit: %llu -> %llu\nNativeShutdown completed: %llu -> %llu",
+			GetExperimentalUser(), GetExperimentalActiveCombo(), GetExperimentalNandSlot(), GetExperimentalMemstickSlot(),
+			(unsigned long long)pending.initSerial, (unsigned long long)experimentalInitSerial,
+			(unsigned long long)pending.shutdownSerial, (unsigned long long)experimentalShutdownSerial);
+	}
+	if (!lifecycleOK) {
+		*error = "Native shutdown/init sequence did not match";
 		return Path();
+	}
 	const auto &combo = pending.combo;
 	ExperimentalCombo currentCombo;
 	if (pending.user != GetExperimentalUser() || pending.base != GetExperimentalMemstickBase() ||

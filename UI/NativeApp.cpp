@@ -658,6 +658,7 @@ static void ClearFailedGPUBackends() {
 }
 
 void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineOptions, const char *savegame_dir, const char *external_dir, const char *cache_dir) {
+	MarkExperimentalNativeInit();
 	net::Init();  // This needs to happen before we load the config. So on Windows we also run it in Main. It's fine to call multiple times.
 
 	g_Config.Init();
@@ -934,17 +935,27 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	// Consume even on failure, so a later restart cannot accidentally replay this launch.
 	std::string experimentalBootError;
 	const Path experimentalBoot = TakeExperimentalGameBoot(&experimentalBootError);
-	if (!experimentalBoot.empty() && cmdLineOptions.bootFilenames.empty() &&
-		!cmdLineOptions.bootVSH.value_or(false) && !cmdLineOptions.startScreen.has_value() &&
-		!cmdLineOptions.memStick.has_value() && !cmdLineOptions.stateToLoad.has_value()) {
-		std::unique_ptr<FileLoader> loader(ConstructFileLoader(experimentalBoot));
-		if (loader && loader->Exists()) {
-			boot_filename = experimentalBoot;
-			skipLogo = true;
+	bool experimentalBootReady = false;
+	if (!experimentalBoot.empty()) {
+		if (cmdLineOptions.bootFilenames.empty() &&
+			!cmdLineOptions.bootVSH.value_or(false) && !cmdLineOptions.startScreen.has_value() &&
+			!cmdLineOptions.memStick.has_value() && !cmdLineOptions.stateToLoad.has_value()) {
+			std::unique_ptr<FileLoader> loader(ConstructFileLoader(experimentalBoot));
+			if (loader && loader->Exists()) {
+				boot_filename = experimentalBoot;
+				skipLogo = true;
+				experimentalBootReady = true;
+			} else {
+				experimentalBootError = "Selected game file is no longer accessible";
+			}
 		} else {
-			experimentalBootError = "Selected game file is no longer accessible";
+			experimentalBootError = "Another startup command takes precedence";
 		}
 	}
+	if (!experimentalBootError.empty())
+		RecordExperimentalGameBootOutcome("Rejected: " + experimentalBootError);
+	else if (experimentalBootReady)
+		RecordExperimentalGameBootOutcome("Native shutdown/init and target environment verified; game file accessible.");
 #endif
 
 	if (cmdLineOptions.log.has_value() && !cmdLineOptions.log.value().empty()) {
@@ -1087,6 +1098,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	} else if (skipLogo && !boot_filename.empty()) {
 		INFO_LOG(Log::System, "Launching EmuScreen with boot filename '%s'", boot_filename.c_str());
 		g_screenManager->switchScreen(new EmuScreen(boot_filename, boot_mountIso, g_cmdLineOptions.UmdAutoboot()));
+#if PPSSPP_PLATFORM(ANDROID)
+		if (experimentalBootReady)
+			RecordExperimentalGameBootOutcome("Native shutdown/init and target environment verified; EmuScreen launch requested.");
+#endif
 	} else if (!skipLogo) {
 		g_screenManager->switchScreen(new LogoScreen(AfterLogoScreen::DEFAULT));
 	} else {
@@ -1098,6 +1113,9 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
 	if (!experimentalBootError.empty()) {
 		WARN_LOG(Log::System, "Experimental automatic boot skipped: %s", experimentalBootError.c_str());
 		g_OSD.Show(OSDType::MESSAGE_ERROR, GetI18NCategory(I18NCat::GAME)->T("ExperimentalGameComboAutoFailed", "Automatic game launch skipped"), experimentalBootError);
+	} else if (experimentalBootReady) {
+		g_OSD.Show(OSDType::MESSAGE_INFO, GetI18NCategory(I18NCat::GAME)->T("ExperimentalRestartVerified", "Restart verified"),
+			StringFromFormat("U%03d / C%03d / N%03d / MS%03d", GetExperimentalUser(), GetExperimentalActiveCombo(), GetExperimentalNandSlot(), GetExperimentalMemstickSlot()));
 	}
 #endif
 
@@ -2233,6 +2251,7 @@ void NativeShutdown() {
 
 	// Previously we did exit() here on Android but that makes it hard to do things like restart on backend change.
 	// I think we handle most globals correctly or correct-enough now.
+	MarkExperimentalNativeShutdown();
 	INFO_LOG(Log::System, "NativeShutdown end");
 }
 

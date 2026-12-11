@@ -5,13 +5,19 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh-2.0`
-- 独自機能のバージョン / Experimental revision: **v0.8.4**（本家2.0統合、ビルド・実機検証中 / testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.8.5**（再起動診断・上限UI改善、ビルド・実機検証中 / testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
 ## 本家2.0との統合 / Upstream 2.0 integration
 
 本家正式版 v2.0 (30ac244e064748164c2ea4a135a597761aa1ab63) を履歴を保持するマージで取り込み、名称を PPSSPP Extend に変更しました。旧版v0.8.3は experimental-vsh ブランチのまま保持します。Normal系は独立アプリID org.ppsspp.extend のため別アプリとしてインストールされます。初回はアプリ専用データ（推奨初期選択）または新規の専用共有フォルダを使用し、旧版と同じ外部保存先は選ばないでください。SAF許可、データ、設定は自動移行しません。旧版のアンインストールは不要です。2.0統合後のビルドと動作は未検証です。
+
+## ゲーム別コンビ再起動診断 / Combo restart diagnostic
+
+Androidのゲーム別コンビ自動起動では、再起動要求時とNativeInit時のユーザー・コンビ・NAND・メモステ番号、NativeShutdown完了回数とNativeInit回数を照合します。再初期化または環境が一致しない場合は予約したゲームの起動を中止します。成功時は通知を表示し、About画面の「最後のゲーム別コンビ再起動診断」からビルド情報とともに共有できます。記録はプロセス内のみで、ファイル名・パスは含めません。ゲーム画面への起動要求の記録であり、ゲーム内の正常動作まで保証するものではありません。手動スロット切り替えは従来方式です。
+
+コンビ新規登録上限に達した場合、番号入力の代わりに既存コンビ選択を表示します。上限外の既存コンビは保持・選択・置き換え可能で、新規作成のみ禁止します。
 
 ## 主な独自機能 / Features
 
@@ -85,7 +91,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「PPSSPP Extendについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.4は130000084（v0.8.3の130000083より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.8.5は130000085（v0.8.4の130000084より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 

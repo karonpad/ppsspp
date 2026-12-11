@@ -118,6 +118,11 @@ bool ScheduleExperimentalCombo(int id, std::string *error);
 // One-shot Android in-process restart handoff, deliberately not persisted.
 void QueueExperimentalGameBoot(const Path &path, std::string_view gameId, int entryId, const ExperimentalCombo &combo);
 Path TakeExperimentalGameBoot(std::string *error);
+// In-process lifecycle diagnostic; no filenames, paths or persisted launch requests.
+void MarkExperimentalNativeInit();
+void MarkExperimentalNativeShutdown();
+std::string GetExperimentalRestartDiagnostic();
+void RecordExperimentalGameBootOutcome(std::string_view outcome);
 // Shared, per-disc-ID binding. Zero means use the current environment.
 bool IsExperimentalGameComboID(std::string_view gameId);
 bool ReadExperimentalGameCombo(std::string_view gameId, int *comboId);
