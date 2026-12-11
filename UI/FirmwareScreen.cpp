@@ -967,7 +967,7 @@ static std::string EnvironmentProgressText(const CopyProgressSnapshot &p, bool s
 	}
 	out += "\n" + std::string(sy->T(zip ? "ExperimentalZipEntries" : (selectedCopy ? "ExperimentalMSCopyProcessed" : "ExperimentalBackupRootProgress"))) + StringFromFormat(": %d / %d", p.rootsDone, p.rootsTotal);
 	out += "\n" + std::string(sy->T(zip ? "ExperimentalZipBytes" : "ExperimentalBackupWritten")) + ": " + CopySize(p.written);
-	out += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)p.files);
+	out += "\n" + std::string(sy->T(zip ? "ExperimentalZipFiles" : "ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)p.files);
 	out += "\n" + std::string(sy->T("ExperimentalBackupCompletedDirectories")) + StringFromFormat(": %llu", (unsigned long long)p.directories);
 	out += "\n" + std::string(sy->T("ExperimentalBackupElapsed")) + StringFromFormat(": %lld s", (long long)elapsed);
 	out += " / " + std::string(sy->T("ExperimentalBackupLastActivity")) + StringFromFormat(": %lld s", (long long)idle);
@@ -1674,6 +1674,7 @@ struct ExtendZipSource {
 	CopyProgress *progress;
 	FILE *file = nullptr;
 	uint64_t read = 0;
+	bool counted = false;
 	zip_error_t error;
 	ExtendZipSource(const ExtendZipEntry &entry, CopyProgress *p)
 		: path(entry.source), name(entry.name), size(entry.size), progress(p) { zip_error_init(&error); }
@@ -1717,8 +1718,11 @@ static zip_int64_t ExtendZipSourceCallback(void *userdata, void *data, zip_uint6
 			zip_error_set(&s->error, ZIP_ER_READ, errno);
 			return -1;
 		}
-		s->progress->EntryDone(false);
-		s->progress->RootDone();
+		if (!s->counted) {
+			s->progress->EntryDone(false);
+			s->progress->RootDone();
+			s->counted = true;
+		}
 		return 0;
 	}
 	case ZIP_SOURCE_STAT: {
@@ -2053,16 +2057,10 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 			}
 		}
 	}
-	const std::string marker = "EXTEND-ZIP-V1:" + layout + "\n";
-	void *markerCopy = malloc(marker.size());
-	if (!markerCopy) {
-		r->error = "Cannot allocate ZIP marker.";
-		return r;
-	}
-	memcpy(markerCopy, marker.data(), marker.size());
-	auto *markerSource = zip_source_buffer(zip.get(), markerCopy, marker.size(), 1);
+	// Static storage avoids buffer ownership ambiguity on source allocation failure.
+	const char *marker = layout == "DATA" ? "EXTEND-ZIP-V1:DATA\n" : "EXTEND-ZIP-V1:PSP\n";
+	auto *markerSource = zip_source_buffer(zip.get(), marker, strlen(marker), 0);
 	if (!markerSource) {
-		free(markerCopy);
 		r->error = "Cannot create ZIP marker.";
 		return r;
 	}
