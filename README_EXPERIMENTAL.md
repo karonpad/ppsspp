@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh-2.0`
-- 独自機能のバージョン / Experimental revision: **v0.9.7**（設定値拡張・ZIP容量表示改善 / preview candidate, testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.9.8**（常時固定速度・歴代ビルド / preview candidate, testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -70,11 +70,29 @@ Volume sliders support up to 200% amplification (clipping possible); defaults re
 | タッチボタン自動非表示 / Auto-hide delay | 0–300 s | 0–3600 s |
 | CWCheat更新間隔 / Refresh interval | 1–1000 ms | 1–5000 ms |
 
-既定値は変更しません。CPUの0（Auto）、代替速度の0（Unlimited）・従来のDisabled、フレームスキップのOff、解像度のAutoは従来通り。代替速度は内部で整数FPSへ変換されるため、1%刻みは実速度の1%精度を保証しません。高い仮想CPUクロックは実機CPUのオーバークロックではありません。互換設定によるCPU制限を保持し、整数ミリ秒→サイクル変換を64bitで計算します。11–16xの通常描画はGPUの最大テクスチャサイズに応じて制限します（512px基準、情報がない場合は10x以下）。特殊なFBO・MSAA・VR・シェーダーやメモリ容量の制約は別途あり、高倍率での動作を保証しません。連射・フレームスキップ・速度の実際の挙動は内部処理や既存の安全制限によります。極端な値は発熱・音ズレ・不安定動作を起こす場合があります。v0.9.7の実機検証は未実施。
+既定値は変更しません。CPUの0（Auto）、代替速度の0（Unlimited）・従来のDisabled、フレームスキップのOff、解像度のAutoは従来通り。代替速度は内部で整数FPSへ変換されるため、1%刻みは実速度の1%精度を保証しません。高い仮想CPUクロックは実機CPUのオーバークロックではありません。互換設定によるCPU制限を保持し、整数ミリ秒→サイクル変換を64bitで計算します。11–16xの通常描画はGPUの最大テクスチャサイズに応じて制限します（512px基準、情報がない場合は10x以下）。特殊なFBO・MSAA・VR・シェーダーやメモリ容量の制約は別途あり、高倍率での動作を保証しません。連射・フレームスキップ・速度の実際の挙動は内部処理や既存の安全制限によります。極端な値は発熱・音ズレ・不安定動作を起こす場合があります。v0.9.7は2026-12-12（JST）にプレビュー公開済み。
 
 ZIP完了画面に圧縮前または展開済みのデータ容量、実際のZIPファイルサイズ、ZIP/元データ容量比、容量削減率、従来の累計処理容量を分けて表示します。容量は選択された管理データのファイルバイト数（完了マーカー除外）であり、ディスク割当容量ではありません。ZIPのヘッダ等はZIPファイルサイズに含まれます。元データが0Bの場合は比率を表示せず、ZIPサイズ取得不可の場合は不明表示。容量増加時の削減率は負値です。失敗時は完了容量・比率を表示しません。バックアップ形式は変更しません。
 
 Defaults and existing sentinel values are retained. The new settings are experimental; high rendering scales may be capped by GPU limits and may still exhaust memory. Alternative speed is converted to integer FPS. ZIP completion reports actual archive size and selected uncompressed or verified extracted payload separately from cumulative I/O. The archive format is unchanged.
+
+## 常時固定速度 / Persistent normal-mode speed (v0.9.8)
+
+設定 → グラフィックス → フレームレートのコントロール → 常時固定速度を有効化。1–2000%を1%刻みで指定できます。既定は無効（100%）。ゲーム中の設定から変更すると再起動不要で通常モードに反映します。通常の全体設定・ゲーム別設定に保存し、次回起動時にも適用します。既存のゲーム別設定がある場合はその設定を優先します。
+
+100%は現在の仮想リフレッシュレートに対する通常速度です。例：60Hz・300%は約180 VBlank/s、180Hz・100%は約180 VBlank/s、180Hz・300%は約540 VBlank/sを目標にします。内部では整数の目標FPSに丸めるため低い速度では1%単位で実速度が変わらないことがあります。カスタム速度1/2と早送りは従来の絶対的な目標速度で一時的に上書きし、通常モードに戻ると固定速度に復帰します。アナログ速度は固定速度から従来のアナログ速度目標へ補間します。代替速度用音量の既存動作は変更しません。ネット対戦制限・ハードコアでの減速制限を維持し、処理能力やゲームによって目標を達成できない場合があります。
+
+キーマッピングで「固定速度を10%上げる」「固定速度を10%下げる」「固定速度を100%に戻す」を割り当てられます。押すたびに10パーセントポイント増減し、通常モードへ戻ります。無効状態から押すと100%を基準に有効化します。リセットは100%へ戻します（機能は有効のまま）。変更は通常の設定保存時に永続化します。デバッガーの速度モードを強制解除しません。
+
+Persistent normal-mode speed is a saved multiplier (1–2000%, disabled by default). It is relative to the configured virtual refresh rate, not a change to VBlank timing itself. Existing alternate speed and fast-forward modes temporarily override it; analog speed interpolates from the baseline. Hotkeys adjust by ten percentage points or reset to 100%. Network and achievement restrictions are retained. Build and device testing for v0.9.8 are pending.
+
+## 歴代バージョン再ビルド / Historical rebuilds
+
+Actions → [Rebuild historical Extend Android APK](.github/workflows/historical_extend_build.yml) → Run workflow で、公開タグ（例: extend-v0.8.3、extend-v0.9.5、extend-v0.9.7）または7–40桁の曖昧でないコミットSHAを入力します。Allはそのソースで検出できるNormal系のエディションをビルドします。JDKは旧Workflowから17/21を推定するAutoまたは明示指定。完全ソースZIPは任意で、対象コミットと再帰サブモジュールを検証して収録します。APK・パッケージ情報・SOURCE-INFO・SHA256SUMSと任意のソースZIPをHistoricalBundleに収録します。
+
+このWorkflowの権限はcontents: readのみ。タグ・公開リリース・ドラフトを変更しません。現行ソースへ移植せず過去のGradleプロジェクトを直接ビルドします。古い依存関係、SDK/NDK、JDK、サブモジュール、Gradle等の入手性によって再ビルドが失敗することがあります。当時存在しないエディションは生成できません。同一ソースでも当時のAPKとバイト単位で一致する保証はなく、古いAPKの上書きインストールにはAndroidのバージョン制限があります。初回の実行検証は未実施です。
+
+Historical builds resolve an immutable commit, build the available original variants, and upload an artifact bundle without publishing or changing releases. Reproducibility and older dependencies are not guaranteed.
 
 ## Android版の3種類 / Android editions
 
@@ -84,7 +102,7 @@ Defaults and existing sentinel values are retained. The new settings are experim
 | NormalOptimized | PPSSPP Extend | org.ppsspp.extend.optimized | なし |
 | NormalOptimizedFullAccess | PPSSPP Extend Full Access | org.ppsspp.extend.fullaccess | あり（任意） |
 
-既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。3種類の実機共存テストは未確認です。v0.9.6は2026-12-12（JST）にプレビュー公開済み。v0.9.7のビルドは未確認です。
+既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。3種類の実機共存テストは未確認です。v0.9.6は2026-12-12（JST）にプレビュー公開済み。v0.9.7も公開済みです。v0.9.8のビルド・実機検証は未実施です。
 
 ## 公開用ビルド / Release build
 
@@ -92,7 +110,7 @@ Manual Generate Android APK で任意のNormal系ビルドと fullSource=true �
 
 Run **Prepare Extend Android release draft** for all three APKs and matching source, checksums and an unpublished pre-release draft. Review on GitHub Releases, then publish manually. Existing releases/tags are protected from replacement. No automatic public release.
 
-日英ノート / Release notes: [v0.9.7](RELEASE_NOTES_0.9.7.md) / [v0.9.6](RELEASE_NOTES_0.9.6.md) / [v0.9.5](RELEASE_NOTES_0.9.5.md).
+日英ノート / Release notes: [v0.9.8](RELEASE_NOTES_0.9.8.md) / [v0.9.7](RELEASE_NOTES_0.9.7.md) / [v0.9.6](RELEASE_NOTES_0.9.6.md) / [v0.9.5](RELEASE_NOTES_0.9.5.md).
 
 ## 主な独自機能 / Features
 
@@ -170,7 +188,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「PPSSPP Extendについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.7は130000097（v0.9.6の130000096より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.8は130000098（v0.9.7の130000097より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 
