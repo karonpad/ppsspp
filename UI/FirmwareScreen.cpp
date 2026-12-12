@@ -1573,6 +1573,10 @@ struct EnvironmentBackupResult {
 	unsigned mask = kBackupAll;
 	Path output;
 	std::string error;
+	// Actual selected payload and ZIP sizes, independent of cumulative I/O.
+	uint64_t dataBytes = 0;
+	uint64_t archiveBytes = 0;
+	bool archiveSizeKnown = false;
 };
 static bool EnvironmentBackupName(std::string_view name) {
 	if (name.size() != 11 || name.substr(0, 7) != "backup-")
@@ -2123,6 +2127,8 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 			return r;
 		}
 		r->mask = mask;
+		r->archiveBytes = File::GetFileSize(backup);
+		r->archiveSizeKnown = r->archiveBytes > 0;
 		Path container;
 		for (int i = 1; i <= 9999; ++i) {
 			const std::string name = StringFromFormat("restore-%04d", i);
@@ -2151,9 +2157,12 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 				}
 				dirs.emplace(entry.name, target);
 				progress->EntryDone(true);
-			} else if (!ExtendZipExtractFile(zip.get(), entry, target, progress)) {
-				r->error = "Extraction or CRC/size verification failed: " + entry.name;
-				return r;
+			} else {
+				if (!ExtendZipExtractFile(zip.get(), entry, target, progress)) {
+					r->error = "Extraction or CRC/size verification failed: " + entry.name;
+					return r;
+				}
+				r->dataBytes += entry.size;  // Verified extracted payload only.
 			}
 			progress->RootDone();
 		}
@@ -2287,6 +2296,9 @@ static EnvironmentBackupResult *RunEnvironmentZip(const Path &root, const Path &
 		return r;
 	}
 	r->output = finalPath;
+	r->dataBytes = total;
+	r->archiveBytes = archiveSize;
+	r->archiveSizeKnown = true;  // Final file size was verified above.
 	return r;
 }
 class EnvironmentBackupPopup : public UI::PopupScreen {
@@ -2387,6 +2399,21 @@ protected:
 		}
 		const auto finalProgress = progress_->Read();
 		if (zip_) {
+			if (result->error.empty()) {
+				status_ += "\n" + std::string(sy->T(restore_ ? "ExperimentalZipRestoredSize" : "ExperimentalZipOriginalSize",
+					restore_ ? "Extracted data size" : "Uncompressed data size")) + ": " + CopySize(result->dataBytes);
+				status_ += "\n" + std::string(sy->T("ExperimentalZipArchiveSize", "ZIP file size")) + ": ";
+				if (result->archiveSizeKnown) {
+					status_ += CopySize(result->archiveBytes);
+					if (result->dataBytes > 0) {
+						const double ratio = 100.0 * (double)result->archiveBytes / (double)result->dataBytes;
+						status_ += "\n" + std::string(sy->T("ExperimentalZipSizeRatio", "ZIP / original size")) + StringFromFormat(": %.2f%%", ratio);
+						status_ += "\n" + std::string(sy->T("ExperimentalZipSavings", "Space saved (negative = larger)")) + StringFromFormat(": %.2f%%", 100.0 - ratio);
+					}
+				} else {
+					status_ += sy->T("ExperimentalZipUnknownSize", "Unavailable");
+				}
+			}
 			status_ += "\n" + std::string(sy->T("ExperimentalZipBytes")) + ": " + CopySize(finalProgress.written);
 		} else {
 			status_ += "\n" + std::string(sy->T("ExperimentalBackupVerifiedFiles")) + StringFromFormat(": %llu", (unsigned long long)finalProgress.files);
