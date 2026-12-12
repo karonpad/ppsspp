@@ -1,0 +1,243 @@
+name: Rebuild historical Extend Android APK
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: 'Existing extend-v tag or commit SHA (7-40 hex digits)'
+        type: string
+        required: true
+        default: 'extend-v0.9.7'
+      buildVariant:
+        description: 'Android build variant (All = available Normal editions)'
+        type: choice
+        required: true
+        default: All
+        options:
+          - All
+          - NormalDebug
+          - NormalOptimized
+          - NormalOptimizedFullAccess
+      fullSource:
+        description: 'Include exact source ZIP and recursive submodules'
+        type: boolean
+        default: true
+      javaVersion:
+        description: 'JDK version (Auto detects the historical workflow)'
+        type: choice
+        default: Auto
+        options:
+          - Auto
+          - '17'
+          - '21'
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      variants: ${{ steps.resolve.outputs.variants }}
+      java: ${{ steps.resolve.outputs.java }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: resolve
+        name: Resolve immutable source commit and available editions
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.revision }}
+          VARIANT: ${{ inputs.buildVariant }}
+          JAVA_REQUESTED: ${{ inputs.javaVersion }}
+        run: |
+          set -euo pipefail
+          if [[ "$REQUESTED" =~ ^extend-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            sha="$(git rev-parse --verify "refs/tags/$REQUESTED^{commit}")"
+          elif [[ "$REQUESTED" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+            sha="$(git rev-parse --verify "$REQUESTED^{commit}")"
+          else
+            echo "Use an existing extend-v tag or unambiguous hexadecimal commit SHA." >&2
+            exit 1
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          git cat-file -e "$sha:gradlew"
+          gradle="$(git show "$sha:android/build.gradle.kts" 2>/dev/null || git show "$sha:android/build.gradle")"
+          revision="$(git show "$sha:EXPERIMENTAL_VERSION.txt" 2>/dev/null | head -n1 || true)"
+          revision="$(printf '%s' "$revision" | tr -d '\r')"
+          if [[ ! "$revision" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then revision=unknown; fi
+          available=(NormalDebug)
+          if grep -Fq 'create("optimized")' <<< "$gradle" || grep -Eq '^[[:space:]]*optimized[[:space:]]*\{' <<< "$gradle"; then
+            available+=(NormalOptimized)
+          fi
+          if grep -Fq 'create("optimizedFullAccess")' <<< "$gradle" || grep -Eq '^[[:space:]]*optimizedFullAccess[[:space:]]*\{' <<< "$gradle"; then
+            available+=(NormalOptimizedFullAccess)
+          fi
+          if [[ "$VARIANT" != All ]]; then
+            if ! printf '%s\n' "${available[@]}" | grep -Fxq "$VARIANT"; then
+              echo "Requested variant is not available at $sha." >&2
+              exit 1
+            fi
+            available=("$VARIANT")
+          fi
+          variants="$(printf '%s\n' "${available[@]}" | jq -R . | jq -sc .)"
+          java="$JAVA_REQUESTED"
+          if [[ "$java" == Auto ]]; then
+            old_workflow="$(git show "$sha:.github/workflows/manual_generate_apk.yml" 2>/dev/null || true)"
+            if grep -Eq "java-version:[[:space:]]*['\"]?21" <<< "$old_workflow"; then java=21; else java=17; fi
+          fi
+          [[ "$java" == 17 || "$java" == 21 ]]
+          {
+            echo "sha=$sha"
+            echo "revision=$revision"
+            echo "variants=$variants"
+            echo "java=$java"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Historical source: %s\nRevision: %s\nVariants: %s\nJava: %s\n' "$sha" "$revision" "$variants" "$java" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: resolve
+    name: Historical ${{ matrix.variant }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.resolve.outputs.variants) }}
+    env:
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      REVISION: ${{ needs.resolve.outputs.revision }}
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - name: Verify historical source and submodules
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git submodule status --recursive | tee "$RUNNER_TEMP/historical-submodules.txt"
+          if grep -Eq '^[+-U]' "$RUNNER_TEMP/historical-submodules.txt"; then exit 1; fi
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ needs.resolve.outputs.java }}
+      - name: Build the original Gradle project (without source patches)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ./gradlew "assemble$VARIANT" --stacktrace
+      - name: Collect APKs and record package information
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p historical
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          aapt="$(find "$sdk/build-tools" -type f -name aapt | sort -V | tail -n1)"
+          test -x "$aapt"
+          count=0
+          while IFS= read -r -d '' apk; do
+            count=$((count + 1))
+            stem="PPSSPP-Extend-v$REVISION-$VARIANT-${SOURCE_SHA:0:12}-$count"
+            cp -- "$apk" "historical/$stem.apk"
+            "$aapt" dump badging "$apk" > "historical/$stem-package.txt"
+          done < <(find android/build -type f -name '*.apk' -path '*/outputs/apk/*' -print0)
+          test "$count" -gt 0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Historical-APK-${{ matrix.variant }}-${{ needs.resolve.outputs.sha }}-attempt${{ github.run_attempt }}
+          path: historical/
+          if-no-files-found: error
+
+  bundle:
+    needs: [resolve, build]
+    runs-on: ubuntu-latest
+    env:
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      REVISION: ${{ needs.resolve.outputs.revision }}
+      VARIANTS: ${{ needs.resolve.outputs.variants }}
+      JAVA_VERSION: ${{ needs.resolve.outputs.java }}
+      FULL_SOURCE: ${{ inputs.fullSource }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Historical-APK-*-${{ needs.resolve.outputs.sha }}-attempt${{ github.run_attempt }}
+          path: bundle
+          merge-multiple: true
+      - uses: actions/checkout@v7
+        if: inputs.fullSource
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: PPSSPP-Extend-source
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate and validate exact source archive
+        if: inputs.fullSource
+        shell: bash
+        run: |
+          set -euo pipefail
+          root=PPSSPP-Extend-source
+          test "$(git -C "$root" rev-parse HEAD)" = "$SOURCE_SHA"
+          git -C "$root" submodule status --recursive | tee "$RUNNER_TEMP/historical-source-submodules.txt"
+          if grep -Eq '^[+-U]' "$RUNNER_TEMP/historical-source-submodules.txt"; then exit 1; fi
+          test -z "$(git -C "$root" status --porcelain --untracked-files=all)"
+          git -C "$root" submodule foreach --recursive 'test -z "$(git status --porcelain --untracked-files=all)"'
+          archive="bundle/PPSSPP-Extend-v$REVISION-${SOURCE_SHA:0:12}-FullSource.zip"
+          zip -q -r -y "$archive" "$root" -x '*/.git' '*/.git/*'
+          unzip -tq "$archive"
+          python3 - "$archive" "$root" <<'PY'
+          import os, subprocess, sys, zipfile
+          from pathlib import Path
+          archive, root = sys.argv[1:]
+          root_path = Path(root).resolve()
+          with zipfile.ZipFile(archive) as z:
+              names = set(z.namelist())
+              if any(".git" in n.split("/") for n in names):
+                  raise SystemExit("Unexpected Git metadata")
+              def verify(repo):
+                  rows = subprocess.check_output(["git", "-C", str(repo), "ls-files", "--stage", "-z"])
+                  for row in rows.split(b"\0"):
+                      if not row:
+                          continue
+                      metadata, raw = row.split(b"\t", 1)
+                      mode, oid, stage = metadata.split()
+                      if stage != b"0":
+                          raise SystemExit("Unmerged index")
+                      p = repo / os.fsdecode(raw)
+                      if mode == b"160000":
+                          actual = subprocess.check_output(["git", "-C", str(p), "rev-parse", "HEAD"]).strip()
+                          if actual != oid:
+                              raise SystemExit(f"Submodule mismatch: {p}")
+                          verify(p)
+                      elif root + "/" + p.relative_to(root_path).as_posix() not in names:
+                          raise SystemExit(f"Missing tracked file: {p}")
+              verify(root_path)
+          PY
+      - name: Verify artifacts and generate checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r variant; do
+            compgen -G "bundle/PPSSPP-Extend-v$REVISION-$variant-${SOURCE_SHA:0:12}-*.apk" >/dev/null
+          done < <(jq -r '.[]' <<< "$VARIANTS")
+          {
+            printf 'Historical rebuild only (not an official release)\nSource commit: %s\nRevision: %s\nVariants: %s\nJava: %s\nRun: %s / attempt %s\n' "$SOURCE_SHA" "$REVISION" "$VARIANTS" "$JAVA_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            if [[ "$FULL_SOURCE" == true ]]; then
+              printf '\nRecursive submodules:\n'
+              cat "$RUNNER_TEMP/historical-source-submodules.txt"
+            fi
+          } > bundle/SOURCE-INFO.txt
+          (cd bundle && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: PPSSPP-Extend-HistoricalBundle-${{ needs.resolve.outputs.sha }}-attempt${{ github.run_attempt }}
+          path: bundle/
+          if-no-files-found: error
+          compression-level: 0
