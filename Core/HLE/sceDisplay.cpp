@@ -531,6 +531,20 @@ void __DisplaySetWasPaused() {
 	ResetLagSyncWindow(time_now_d());
 }
 
+// Normal-mode pacing: independent of the virtual display rate and temporary overrides.
+// 100% retains the selected virtual VBlank timing (not necessarily 60 Hz).
+int __DisplayGetNormalFrameTimingLimit() {
+	if (!NetworkAllowSpeedControl())
+		return 60;
+	const int base = std::max(1, framerate);
+	if (!g_Config.bExtendFixedSpeed)
+		return base;
+	const int percent = std::clamp(g_Config.iExtendFixedSpeedPercent, 1, 2000);
+	const int target = std::max(1, (base * percent + 50) / 100);
+	// Do not let the new setting slow down hardcore play, even at a high virtual refresh rate.
+	return Achievements::HardcoreModeActive() ? std::max(base, target) : target;
+}
+
 // TODO: Should return 59.997?
 static int FrameTimingLimit() {
 	if (!NetworkAllowSpeedControl()) {
@@ -560,7 +574,7 @@ static int FrameTimingLimit() {
 		return fixRate(PSP_CoreParameter().analogFpsLimit);
 	if (PSP_CoreParameter().fpsLimit == FPSLimit::DEBUGGER)
 		return fixRate(PSP_CoreParameter().debuggerFpsLimit);
-	return framerate;
+	return __DisplayGetNormalFrameTimingLimit();
 }
 
 int __DisplayGetFrameTimingLimit() {

@@ -493,6 +493,9 @@ const KeyMap_IntStrPair psp_button_names[] = {
 	{VIRTKEY_SPEED_CUSTOM1, "Alt speed 1"},
 	{VIRTKEY_SPEED_CUSTOM2, "Alt speed 2"},
 	{VIRTKEY_SPEED_ANALOG, "Analog speed"},
+	{VIRTKEY_EXTEND_SPEED_UP, "Extend speed up"},
+	{VIRTKEY_EXTEND_SPEED_DOWN, "Extend speed down"},
+	{VIRTKEY_EXTEND_SPEED_RESET, "Extend speed reset"},
 	{VIRTKEY_RESET_EMULATION, "Reset"},
 	{VIRTKEY_FRAME_ADVANCE, "Frame Advance"},
 #if !defined(MOBILE_DEVICE)

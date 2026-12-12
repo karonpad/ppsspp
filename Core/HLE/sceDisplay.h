@@ -46,6 +46,8 @@ void __DisplaySetWasPaused();
 // The frame rate throttling is actually aiming for right now, after fast-forward, the alternative
 // speeds, and the netplay/achievement restrictions have all had their say. 0 means unlimited.
 int __DisplayGetFrameTimingLimit();
+// Effective normal-mode pacing, excluding temporary speed overrides.
+int __DisplayGetNormalFrameTimingLimit();
 
 struct LagSyncStats {
 	int sleeps = 0;

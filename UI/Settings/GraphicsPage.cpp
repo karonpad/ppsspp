@@ -312,6 +312,9 @@ void BuildGraphicsSettings(SettingsPage *page) {
 
 	page->Header("Frame Rate Control");
 
+	page->Setting(&g_Config.bExtendFixedSpeed).Hint({I18NCat::GRAPHICS, "Extend fixed speed hint", "Apply a persistent speed multiplier to normal mode. Temporary speed controls override it."});
+	page->Setting(&g_Config.iExtendFixedSpeedPercent).Enabled(&g_Config.bExtendFixedSpeed);
+
 	page->Setting(&g_Config.iAltSpeedPercent1);
 	page->Setting(&g_Config.iAltSpeedPercent2);
 	if (KeyMap::InputMappingsFromPspButton(VIRTKEY_SPEED_ANALOG, nullptr, true)) {

@@ -17,6 +17,7 @@
 
 #include "ppsspp_config.h"
 
+#include <algorithm>
 #include <functional>
 
 using namespace std::placeholders;
@@ -739,7 +740,9 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
 
 // TODO: We should replace the "fpsLimit" system with a speed factor.
 static void ShowFpsLimitNotice() {
-	int percent = 100;
+	int percent = g_Config.bExtendFixedSpeed ? std::clamp(g_Config.iExtendFixedSpeedPercent, 1, 2000) : 100;
+	if (Achievements::HardcoreModeActive())
+		percent = std::max(100, percent);
 
 	switch (PSP_CoreParameter().fpsLimit) {
 	case FPSLimit::CUSTOM1:
@@ -1124,6 +1127,25 @@ void EmuScreen::ProcessVKey(VirtKey virtKey, bool down) {
 		}
 		break;
 
+	case VIRTKEY_EXTEND_SPEED_UP:
+	case VIRTKEY_EXTEND_SPEED_DOWN:
+	case VIRTKEY_EXTEND_SPEED_RESET:
+		if (down && !bootPending_ && !NetworkWarnUserIfOnlineAndCantSpeed() &&
+			PSP_CoreParameter().fpsLimit != FPSLimit::DEBUGGER) {
+			int percent = g_Config.bExtendFixedSpeed ? std::clamp(g_Config.iExtendFixedSpeedPercent, 1, 2000) : 100;
+			if (virtKey == VIRTKEY_EXTEND_SPEED_RESET)
+				percent = 100;
+			else
+				percent += virtKey == VIRTKEY_EXTEND_SPEED_UP ? 10 : -10;
+			const int minPercent = Achievements::HardcoreModeActive() ? 100 : 1;
+			g_Config.iExtendFixedSpeedPercent = std::clamp(percent, minPercent, 2000);
+			g_Config.bExtendFixedSpeed = true;
+			PSP_CoreParameter().fpsLimit = FPSLimit::NORMAL;
+			ShowFpsLimitNotice();
+			// The ordinary config save on leaving the game persists this in the current profile.
+		}
+		break;
+
 	case VIRTKEY_SPEED_CUSTOM1:
 		if (down && !NetworkWarnUserIfOnlineAndCantSpeed()) {
 			if (PSP_CoreParameter().fpsLimit == FPSLimit::NORMAL) {
@@ -1188,11 +1210,12 @@ void EmuScreen::OnVKeyAnalog(VirtKey virtualKeyCode, float value) {
 
 	// If target is above 60, value is how much to speed up over 60.  Otherwise, it's how much slower.
 	// So normalize the target.
-	int target = AltSpeedPercentToFps(g_Config.iAnalogAltSpeedPercent) - 60;
-	PSP_CoreParameter().analogFpsLimit = 60 + (int)(target * value);
+	const int base = g_Config.bExtendFixedSpeed ? __DisplayGetNormalFrameTimingLimit() : 60;
+	const int target = AltSpeedPercentToFps(g_Config.iAnalogAltSpeedPercent) - base;
+	PSP_CoreParameter().analogFpsLimit = base + (int)(target * std::clamp(value, 0.0f, 1.0f));
 
-	// If we've reset back to normal, turn it off.
-	limitMode = PSP_CoreParameter().analogFpsLimit == 60 ? FPSLimit::NORMAL : FPSLimit::ANALOG;
+	// Returning the trigger to rest restores the persistent normal-mode speed.
+	limitMode = PSP_CoreParameter().analogFpsLimit == base ? FPSLimit::NORMAL : FPSLimit::ANALOG;
 }
 
 InputMode EmuScreen::PassInputToMapper() const {

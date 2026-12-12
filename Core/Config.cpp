@@ -1005,6 +1005,10 @@ static constexpr ConfigSetting graphicsSettings[] = {
 	ConfigSetting("FrameRate", SETTING(g_Config, iLegacyFpsLimit1), 0, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
 	ConfigSetting("FrameRate2", SETTING(g_Config, iLegacyFpsLimit2), -1, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
 	ConfigSetting("AnalogFrameRate", SETTING(g_Config, iLegacyAnalogFpsLimit), 240, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
+	ConfigSetting("ExtendFixedSpeed", SETTING(g_Config, bExtendFixedSpeed), false, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Extend fixed speed"),
+	ConfigSetting("ExtendFixedSpeedPercent", SETTING(g_Config, iExtendFixedSpeedPercent), 100, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Extend fixed speed percent").Range(1, 2000, 1).Units("%"),
 	ConfigSetting("AltSpeedPercent", SETTING(g_Config, iAltSpeedPercent1), &DefaultAltSpeedPercent1, CfgFlag::PER_GAME)
 		.Label(I18NCat::GRAPHICS, "Alternative Speed", "Alternative speed").Range(0, 2000, 1).Units("%").ZeroLabel("Unlimited").NegativeLabel("Disabled"),
 	ConfigSetting("AltSpeedPercent2", SETTING(g_Config, iAltSpeedPercent2), &DefaultAltSpeedPercent2, CfgFlag::PER_GAME)

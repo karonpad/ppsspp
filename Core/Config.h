@@ -393,6 +393,8 @@ public:
 	bool bTexDeposterize;
 	bool bTexHardwareScaling;
 	// In percent of normal speed. 0 means unlimited, and negative (not for analog) disabled.
+	bool bExtendFixedSpeed;
+	int iExtendFixedSpeedPercent;
 	int iAltSpeedPercent1;
 	int iAltSpeedPercent2;
 	int iAnalogAltSpeedPercent;
