@@ -80,7 +80,7 @@ int PowerScaleFromDefaultClock(int us) {
 }
 
 int GetLockedCPUSpeedMhz() {
-	return PSP_CoreParameter().compat.flags().RequireDefaultCPUClock ? 0 : g_Config.iLockedCPUSpeed;
+	return PSP_CoreParameter().compat.flags().RequireDefaultCPUClock ? 0 : std::clamp(g_Config.iLockedCPUSpeed, 0, 1500);
 }
 
 // The CPU mhz can only be a multiple of the PLL divided by 511.

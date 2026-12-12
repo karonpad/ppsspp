@@ -41,7 +41,8 @@ class PointerWrap;
 extern int CPU_HZ;
 
 inline s64 msToCycles(int ms) {
-	return CPU_HZ / 1000 * ms;
+	// Widen before multiplying: long intervals at high virtual CPU clocks exceed int32.
+	return (s64)(CPU_HZ / 1000) * ms;
 }
 
 inline s64 msToCycles(float ms) {

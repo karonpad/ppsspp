@@ -247,7 +247,7 @@ static void __CheatStart() {
 }
 
 static int GetRefreshMs() {
-	int refresh = g_Config.iCwCheatRefreshIntervalMs;
+	int refresh = std::clamp(g_Config.iCwCheatRefreshIntervalMs, 1, 5000);
 	if (!cheatsEnabled) {
 		refresh = 1000;
 	}

@@ -304,7 +304,7 @@ public:
 
 	float GetSpacing() const override { return spacing_ * 3; }
 	void SetSpacing(float s) override {
-		// In mapping spacing is clamped between 0.5 and 3.0 and passed to this method
+		// In mapping spacing is clamped between 0.25 and 4.0 and passed to this method
 		spacing_ = s/3;
 	}
 
@@ -429,10 +429,8 @@ bool ControlLayoutView::Touch(const TouchInput &touch) {
 			float movementScale = 0.02f;
 			float newScale = startScale_ + diffY * movementScale; 
 			float newSpacing = startSpacing_ + diffX * movementScale;
-			if (newScale > 3.0f) newScale = 3.0f;
-			if (newScale < 0.5f) newScale = 0.5f;
-			if (newSpacing > 3.0f) newSpacing = 3.0f;
-			if (newSpacing < 0.5f) newSpacing = 0.5f;
+			newScale = std::clamp(newScale, 0.25f, 4.0f);
+			newSpacing = std::clamp(newSpacing, 0.25f, 4.0f);
 			pickedControl_->SetSpacing(newSpacing);
 			pickedControl_->SetScale(newScale);
 		}

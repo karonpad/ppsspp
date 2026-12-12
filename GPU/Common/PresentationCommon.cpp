@@ -1314,6 +1314,14 @@ void PresentationCommon::CalculateRenderResolution(const DisplayLayoutConfig &co
 	if (zoom <= 1 || firstIsUpscalingFilter)
 		zoom = 1;
 
+	// Only newly extended explicit settings need this additional conservative guard.
+	// A normal PSP framebuffer may use a 512-pixel stride, not just 480.
+	if (g_Config.iInternalResolution > 10 && firstSSAAFilterLevel < 2 && !firstIsUpscalingFilter) {
+		const uint32_t maxSize = draw_ ? draw_->GetDeviceCaps().maxTextureSize : 0;
+		const int maxZoom = maxSize ? (int)std::min<uint32_t>(16, maxSize / 512) : 10;
+		zoom = std::clamp(zoom, 1, std::max(1, maxZoom));
+	}
+
 	if (upscaling) {
 		*upscaling = firstIsUpscalingFilter;
 		for (auto &info : shaderInfo) {

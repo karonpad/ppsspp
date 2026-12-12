@@ -619,7 +619,7 @@ static void DoFrameTiming(bool throttle, bool *skipFrame, float scaledTimestep, 
 			*skipFrame = true;
 		}
 	} else {
-		const int frameSkipNum = g_Config.iFrameSkip;
+		const int frameSkipNum = std::clamp(g_Config.iFrameSkip, 0, 10);
 		if (frameSkipNum >= 1) {
 			// fixed frameskip
 			if (numSkippedFrames >= frameSkipNum)
@@ -943,7 +943,7 @@ void __DisplayFlip(int cyclesLate) {
 	DoFrameTiming(throttle, &skipFrame, scaledTimestep, nextFrame);
 
 	int maxFrameskip = 8;
-	const int frameSkipNum = g_Config.iFrameSkip;
+	const int frameSkipNum = std::clamp(g_Config.iFrameSkip, 0, 10);
 	if (throttle) {
 		// 4 here means 1 drawn, 4 skipped - so 12 fps minimum.
 		maxFrameskip = frameSkipNum;
