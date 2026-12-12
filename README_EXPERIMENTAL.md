@@ -84,7 +84,7 @@ Defaults and existing sentinel values are retained. The new settings are experim
 | NormalOptimized | PPSSPP Extend | org.ppsspp.extend.optimized | なし |
 | NormalOptimizedFullAccess | PPSSPP Extend Full Access | org.ppsspp.extend.fullaccess | あり（任意） |
 
-既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。実機共存テストとv0.9.6は2026-12-12（JST）にプレビュー公開済み。v0.9.7のビルドは未確認です。
+既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。3種類の実機共存テストは未確認です。v0.9.6は2026-12-12（JST）にプレビュー公開済み。v0.9.7のビルドは未確認です。
 
 ## 公開用ビルド / Release build
 
