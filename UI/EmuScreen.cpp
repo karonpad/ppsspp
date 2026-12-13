@@ -62,6 +62,7 @@ using namespace std::placeholders;
 #include "Core/Reporting.h"
 #include "Core/Util/PathUtil.h"
 #include "Core/System.h"
+#include "Core/FileLoaders/RamCachingFileLoader.h"
 #include "GPU/Common/FramebufferManagerCommon.h"
 #include "GPU/Common/PresentationCommon.h"
 #include "GPU/GPUState.h"
@@ -1464,6 +1465,9 @@ void EmuScreen::CreateViews() {
 	});
 	// Will become visible along with the loadingView.
 	loadingBG->SetVisibility(V_INVISIBLE);
+	isoCacheCancelButton_ = root_->Add(new Button(GetI18NCategory(I18NCat::SYSTEM)->T("Extend ISO cache cancel", "Skip RAM cache"), new AnchorLayoutParams(bounds.centerX(), NONE, NONE, 24, Centering::Both)));
+	isoCacheCancelButton_->SetVisibility(V_GONE);
+	isoCacheCancelButton_->OnClick.Add([](UI::EventParams &) { ExtendIsoCacheCancelBoot(); });
 }
 
 void EmuScreen::deviceLost() {
@@ -2185,9 +2189,23 @@ void EmuScreen::renderUI() {
 		gameBoot_->Draw(*ctx, PSPScreenBounds());
 	}
 
+	const int isoCacheProgress = bootPending_ ? ExtendIsoCacheBootProgress() : -1;
+	if (isoCacheCancelButton_)
+		isoCacheCancelButton_->SetVisibility(isoCacheProgress >= 0 ? UI::V_VISIBLE : UI::V_GONE);
 	if (root_) {
 		UI::LayoutViewHierarchy(*ctx, RootMargins(), root_, LayoutMode(), UseImmersiveMode());
 		root_->Draw(*ctx);
+	}
+	if (isoCacheProgress >= 0) {
+		const Bounds &b = ctx->GetBounds();
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		std::string label(sy->T("Extend ISO cache loading", "Caching ISO in RAM"));
+		label += StringFromFormat("  %.1f%%", isoCacheProgress / 10.0f);
+		ctx->DrawText(ctx->GetTheme().uiFont, label, b.centerX(), b.y + b.h - 94.0f, 0xFFFFFFFF, ALIGN_CENTER);
+		const float width = std::min(280.0f, b.w * 0.75f);
+		const Bounds bar(b.centerX() - width * 0.5f, b.y + b.h - 72.0f, width, 8.0f);
+		ctx->FillRect(UI::Drawable(0xFF404040), bar);
+		ctx->FillRect(UI::Drawable(0xFF75C9A1), Bounds(bar.x, bar.y, width * isoCacheProgress / 1000.0f, bar.h));
 	}
 
 	if (PSP_IsInited()) {

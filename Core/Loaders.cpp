@@ -27,6 +27,7 @@
 #include "Core/FileLoaders/LocalFileLoader.h"
 #include "Core/FileLoaders/PS1EbootFileLoader.h"
 #include "Core/FileLoaders/RetryingFileLoader.h"
+#include "Core/FileLoaders/RamCachingFileLoader.h"
 #include "Core/FileLoaders/ZipFileLoader.h"
 #include "Core/FileSystems/MetaFileSystem.h"
 #include "Core/FileSystems/BlockDevices.h"
@@ -393,6 +394,8 @@ bool UmdMount(const Path &filepath, FileLoader **fileLoader, std::string &error)
 	// Can delete loadedFile and return another, or return a ZipFileLoader that owns it, so what it
 	// returns is what g_loadedFile owns.
 	loadedFile = ResolveFileLoaderTarget(loadedFile, &fileType, &errorString);
+	// Live UMD insertion must not block the UI for a whole-disc preload.
+	loadedFile = ExtendCacheISO(loadedFile, fileType, false);
 
 	switch (fileType) {
 	case IdentifiedFileType::PSP_ISO:

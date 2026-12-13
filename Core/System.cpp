@@ -395,6 +395,8 @@ static void MountFileSystems() {
 
 // NOTE: The loader has already been fully resolved (ResolveFileLoaderTarget) and identified here.
 static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::string *errorString) {
+	// Own the boot loader even on an early mount/init failure, including its RAM cache.
+	g_loadedFile = fileLoader;
 	// Default memory settings
 	// Seems to be the safest place currently..
 	Memory::g_MemorySize = Memory::RAM_NORMAL_SIZE; // 32 MB of ram by default
@@ -416,7 +418,7 @@ static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::strin
 	case IdentifiedFileType::PSP_ISO:
 	case IdentifiedFileType::PSP_ISO_NP:
 	case IdentifiedFileType::PSP_DISC_DIRECTORY:
-		// Doesn't take ownership of fileLoader. We store it in g_loadedFile later.
+		// Doesn't take ownership of fileLoader; g_loadedFile owns it.
 		if (!MountGameISO(fileLoader, errorString)) {
 			*errorString = "Failed to mount ISO file: " + *errorString;
 			return false;
@@ -640,7 +642,7 @@ static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::strin
 
 	// TODO: Put this somewhere better?
 	if (!g_CoreParameter.mountIso.empty()) {
-		g_CoreParameter.mountIsoLoader = ConstructFileLoader(g_CoreParameter.mountIso);
+		g_CoreParameter.mountIsoLoader = ExtendCacheISO(ConstructFileLoader(g_CoreParameter.mountIso), IdentifiedFileType::PSP_UMD_VIDEO_ISO, true);
 	}
 
 	// Most game discs carry a firmware updater, so this is where a NAND with nothing (or only the
@@ -660,7 +662,6 @@ static bool CPU_Init(FileLoader *fileLoader, IdentifiedFileType type, std::strin
 
 	// If they shut down early, we'll catch it when load completes.
 	// Note: this may return before init is complete, which is checked if CPU_IsReady().
-	g_loadedFile = fileLoader;
 
 	switch (type) {
 	case IdentifiedFileType::PSP_PBP_DIRECTORY:
@@ -866,6 +867,7 @@ bool PSP_InitStart(const CoreParameter &coreParam) {
 	g_bootState = BootState::Booting;
 	g_loaderDone = false;
 	g_loaderFailed = false;
+	ExtendIsoCacheResetBoot();
 
 	GraphicsContext *temp = g_CoreParameter.graphicsContext;
 	g_CoreParameter = coreParam;
@@ -934,6 +936,9 @@ bool PSP_InitStart(const CoreParameter &coreParam) {
 			}
 		}
 
+		#if PPSSPP_PLATFORM(ANDROID)
+		loadedFile = ExtendCacheISO(loadedFile, fileType, true);
+		#else
 		if (System_GetPropertyBool(SYSPROP_ENOUGH_RAM_FOR_FULL_ISO)) {
 			if (g_Config.bCacheFullIsoInRam) {
 				switch (fileType) {
@@ -947,6 +952,8 @@ bool PSP_InitStart(const CoreParameter &coreParam) {
 				}
 			}
 		}
+
+		#endif
 
 		// Use this to test exit-during-boot and other exceptional cases.
 		// sleep_ms(6000, "test");
@@ -1074,6 +1081,7 @@ void PSP_Shutdown(bool success) {
 
 	if (g_loadingThread.joinable()) {
 		// Exiting during boot, before PSP_InitUpdate got to create the GPU.
+		ExtendIsoCacheCancelBoot();
 		g_loadingThread.join();
 		if (g_loaderFailed) {
 			Core_NotifyLifecycle(CoreLifecycle::START_COMPLETE);
