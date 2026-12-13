@@ -74,5 +74,6 @@ private:
 // Extend's guarded Android ISO cache. Ownership of loader is transferred only to the returned loader.
 FileLoader *ExtendCacheISO(FileLoader *loader, IdentifiedFileType type, bool boot);
 int ExtendIsoCacheBootProgress();  // -1 when inactive, otherwise 0..1000.
+std::string ExtendIsoCacheBootDetails();
 void ExtendIsoCacheResetBoot();
 void ExtendIsoCacheCancelBoot();

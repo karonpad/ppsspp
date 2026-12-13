@@ -2201,7 +2201,8 @@ void EmuScreen::renderUI() {
 		auto sy = GetI18NCategory(I18NCat::SYSTEM);
 		std::string label(sy->T("Extend ISO cache loading", "Caching ISO in RAM"));
 		label += StringFromFormat("  %.1f%%", isoCacheProgress / 10.0f);
-		ctx->DrawText(ctx->GetTheme().uiFont, label, b.centerX(), b.y + b.h - 94.0f, 0xFFFFFFFF, ALIGN_CENTER);
+		ctx->DrawText(ctx->GetTheme().uiFont, label, b.centerX(), b.y + b.h - 116.0f, 0xFFFFFFFF, ALIGN_CENTER);
+		ctx->DrawText(ctx->GetTheme().uiFont, ExtendIsoCacheBootDetails(), b.centerX(), b.y + b.h - 94.0f, 0xFFFFFFFF, ALIGN_CENTER);
 		const float width = std::min(280.0f, b.w * 0.75f);
 		const Bounds bar(b.centerX() - width * 0.5f, b.y + b.h - 72.0f, width, 8.0f);
 		ctx->FillRect(UI::Drawable(0xFF404040), bar);

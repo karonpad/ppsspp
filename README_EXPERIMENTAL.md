@@ -5,7 +5,7 @@ PPSSPPをベースに、PSPファームウェア（VSH/XMB）と複数の仮想�
 An unofficial experimental fork of PPSSPP for PSP firmware (VSH/XMB) testing, independent NAND and Memory Stick profiles, and extended save-state management.
 
 - 開発ブランチ / Development branch: `experimental-vsh-2.0`
-- 独自機能のバージョン / Experimental revision: **v0.9.8**（常時固定速度・歴代ビルド / preview candidate, testing pending）
+- 独自機能のバージョン / Experimental revision: **v0.9.9**（Android ISO RAMキャッシュ / preview candidate, testing pending）
 - [独自変更履歴 / Experimental changelog](CHANGELOG_EXPERIMENTAL.md)
 - [本家README / Upstream README](README.md)
 
@@ -84,7 +84,7 @@ Defaults and existing sentinel values are retained. The new settings are experim
 
 キーマッピングで「固定速度を10%上げる」「固定速度を10%下げる」「固定速度を100%に戻す」を割り当てられます。押すたびに10パーセントポイント増減し、通常モードへ戻ります。無効状態から押すと100%を基準に有効化します。リセットは100%へ戻します（機能は有効のまま）。変更は通常の設定保存時に永続化します。デバッガーの速度モードを強制解除しません。
 
-Persistent normal-mode speed is a saved multiplier (1–2000%, disabled by default). It is relative to the configured virtual refresh rate, not a change to VBlank timing itself. Existing alternate speed and fast-forward modes temporarily override it; analog speed interpolates from the baseline. Hotkeys adjust by ten percentage points or reset to 100%. Network and achievement restrictions are retained. Build and device testing for v0.9.8 are pending.
+Persistent normal-mode speed is a saved multiplier (1–2000%, disabled by default). It is relative to the configured virtual refresh rate, not a change to VBlank timing itself. Existing alternate speed and fast-forward modes temporarily override it; analog speed interpolates from the baseline. Hotkeys adjust by ten percentage points or reset to 100%. Network and achievement restrictions are retained. v0.9.8 was published on 2026-12-13 (JST).
 
 ## 歴代バージョン再ビルド / Historical rebuilds
 
@@ -94,6 +94,25 @@ Actions → [Rebuild historical Extend Android APK](.github/workflows/historical
 
 Historical builds resolve an immutable commit, build the available original variants, and upload an artifact bundle without publishing or changing releases. Reproducibility and older dependencies are not guaranteed.
 
+## Android ISO RAMキャッシュ / Android ISO RAM cache (v0.9.9)
+
+設定 → システム → エミュレーション → ISOメモリキャッシュ。初期値は無効。Android向けの全体設定で、次回起動またはディスク挿入に適用します。既存の他OS向けRAMキャッシュ設定は維持します。
+
+| モード | 動作 |
+| --- | --- |
+| 無効 | 通常の読み込み |
+| バックグラウンド | 起動と並行して先頭から全体を読み込み、読み込み済み領域をRAMから提供 |
+| 起動前 | ディスクイメージ全体を先に読み込んでから起動 |
+| リモートのみ | HTTPのディスクだけ起動前に読み込み |
+
+上限はAuto、512 MiB、1/2/4/8 GiB。実際には指定上限、取得した空きRAMの半分、1 GiBの余裕を残した容量の最小値で制限します。32bitプロセスでは最大512 MiB。/proc/meminfoのMemAvailableを取得できない場合は通常読み込みに戻ります。読み込み途中にも空きRAMを検査します。Androidのメモリ回収や他アプリ、GPUメモリの変動によって強制終了を完全に防ぐことはできません。
+
+ISO/CSO/CHDなどPPSSPPがディスクとして識別したファイルを、元のFileLoaderが提供するバイト列のままキャッシュします。通常の圧縮ディスクは圧縮状態、ZIP内のディスク等は解決後のファイルサイズが対象です。ディレクトリ形式のゲームは対象外。高速化はストレージの待ち時間に依存し、CPU/GPU性能や仮想UMDのタイミング制限を解除しません。
+
+起動前読み込みでは進捗率・読み込み容量・速度・残り時間の概算を表示し、キャッシュ中止ボタンで通常読み込みに戻せます（処理中の1回の読み込みが完了してから。通信待ち等で遅れる場合があります）。バックグラウンドではOSD進捗を表示。XMB起動時のマウントにも適用し、稼働中のUMD挿入/交換は長い起動前待ちを避けるためバックグラウンド方式にします。中止・読み込みエラー・RAM不足時は未完了キャッシュを破棄します。終了・交換時はローダーの破棄に合わせ解放します。ディスク取り出しだけではローダーが残る場合があります。
+
+Android-only opt-in cache with sequential background fill, boot preload and remote-only preload. It conservatively checks MemAvailable and falls back to the original loader on insufficient memory, cancellation or a short read. A boot progress UI offers a skip-cache button. Live UMD mounts always use background fill. Compressed images retain their source representation; no file is modified. Build and device testing are pending.
+
 ## Android版の3種類 / Android editions
 
 | Build variant | Android表示名 | Application ID | 全ファイルアクセス宣言 |
@@ -102,7 +121,7 @@ Historical builds resolve an immutable commit, build the available original vari
 | NormalOptimized | PPSSPP Extend | org.ppsspp.extend.optimized | なし |
 | NormalOptimizedFullAccess | PPSSPP Extend Full Access | org.ppsspp.extend.fullaccess | あり（任意） |
 
-既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。3種類の実機共存テストは未確認です。v0.9.6は2026-12-12（JST）にプレビュー公開済み。v0.9.7も公開済みです。v0.9.8のビルド・実機検証は未実施です。
+既存NormalDebugのアプリIDと署名設定を保持します。OptimizedFullAccessはOptimizedのビルド設定を継承し、About上のビルド種別とAndroid側のID・表示名・権限を区別します。JNI/Java名前空間は共通のままです。全ファイルアクセスはAndroid 11以降で手動許可する任意の権限で、他アプリの専用領域等への無制限アクセスではありません。一般配布はNormalOptimized、開発・検証はNormalDebug、必要時のみFull Accessを推奨します。3種類は別々のアプリ専用データ・SAF許可を持ちます。共有ストレージを選ぶ場合は必ず別々の保存ルートを指定してください。旧NormalOptimized（以前はDebugと同じID）から新IDへ設定は自動移行しません。v0.9.5の3種類のAPK検査・ビルドは成功し公開済みです。3種類の実機共存テストは未確認です。v0.9.6は2026-12-12（JST）にプレビュー公開済み。v0.9.7も公開済みです。v0.9.8も2026-12-13（JST）にプレビュー公開済み。v0.9.9のビルド・実機検証は未実施です。
 
 ## 公開用ビルド / Release build
 
@@ -110,7 +129,7 @@ Manual Generate Android APK で任意のNormal系ビルドと fullSource=true �
 
 Run **Prepare Extend Android release draft** for all three APKs and matching source, checksums and an unpublished pre-release draft. Review on GitHub Releases, then publish manually. Existing releases/tags are protected from replacement. No automatic public release.
 
-日英ノート / Release notes: [v0.9.8](RELEASE_NOTES_0.9.8.md) / [v0.9.7](RELEASE_NOTES_0.9.7.md) / [v0.9.6](RELEASE_NOTES_0.9.6.md) / [v0.9.5](RELEASE_NOTES_0.9.5.md).
+日英ノート / Release notes: [v0.9.9](RELEASE_NOTES_0.9.9.md) / [v0.9.8](RELEASE_NOTES_0.9.8.md) / [v0.9.7](RELEASE_NOTES_0.9.7.md) / [v0.9.6](RELEASE_NOTES_0.9.6.md) / [v0.9.5](RELEASE_NOTES_0.9.5.md).
 
 ## 主な独自機能 / Features
 
@@ -188,7 +207,7 @@ Androidではファイル名と保存先を指定して通常の `.ppst` を保�
 
 メインメニューの「PPSSPP Extendについて」（縦画面は情報アイコン）で独自版、本家Gitバージョン、Androidバージョン名・コード、コミット、ブランチ、ビルド種別、構成日時（UTC）、Actions実行IDを確認・共有できます。本家クレジットも維持します。
 
-Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.8は130000098（v0.9.7の130000097より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
+Normal系APKの独自版とバージョンコードは `EXPERIMENTAL_VERSION.txt` が正本です。版番号は major.minor.patch の3成分で指定します。v0.9.9は130000099（v0.9.8の130000098より大きい値）。次の公開版ではコードを必ず増加させます。同一リビジョンの再ビルドは同一コードで、コミットとActions実行IDで区別します。従来のANDROID_VERSION_NAME/CODE指定はNormal系には適用しません。他フレーバーは従来方式です。
 
 手動ビルドのAPK・アーティファクト名に独自版（Normal系）、種別、コミット、実行番号と再実行番号を含めます。日時はCMakeの構成時刻で、インストール日時ではありません。未埋め込み情報は不明と表示します。既存の署名・アプリID・保存形式は維持します。ビルド・実機検証は未確認です。
 

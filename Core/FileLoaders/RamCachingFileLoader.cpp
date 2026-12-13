@@ -24,6 +24,7 @@
 #include "ppsspp_config.h"
 #include "Common/Data/Text/I18n.h"
 #include "Common/System/OSD.h"
+#include "Common/StringUtils.h"
 #include "Core/Config.h"
 #include <thread>
 #include <cstring>
@@ -296,10 +297,24 @@ u32 RamCachingFileLoader::NextAheadBlock() {
 namespace {
 std::atomic<int> extendBootProgress{-1};
 std::atomic<bool> extendBootCancelled{false};
+std::atomic<int> extendBootReadMiB{0};
+std::atomic<int> extendBootTotalMiB{0};
+std::atomic<int> extendBootSpeedTenths{0};
+std::atomic<int> extendBootEtaSeconds{-1};
 }
 
 int ExtendIsoCacheBootProgress() {
 	return extendBootProgress.load();
+}
+
+std::string ExtendIsoCacheBootDetails() {
+	const int read = extendBootReadMiB.load();
+	const int total = extendBootTotalMiB.load();
+	const int speed = extendBootSpeedTenths.load();
+	const int eta = extendBootEtaSeconds.load();
+	if (eta < 0 || speed <= 0)
+		return StringFromFormat("%d / %d MiB", read, total);
+	return StringFromFormat("%d / %d MiB  |  %.1f MiB/s  |  ~%d s", read, total, speed / 10.0f, eta);
 }
 
 void ExtendIsoCacheResetBoot() {
@@ -385,8 +400,14 @@ public:
 		constexpr size_t chunk = 1024 * 1024;
 		constexpr size_t checkEvery = 16 * chunk;
 		bool complete = false;
-		if (boot)
+		const double started = time_now_d();
+		if (boot) {
+			extendBootReadMiB.store(0);
+			extendBootTotalMiB.store((int)((size_ + ISO_CACHE_MIB - 1) / ISO_CACHE_MIB));
+			extendBootSpeedTenths.store(0);
+			extendBootEtaSeconds.store(-1);
 			extendBootProgress.store(0);
+		}
 		for (size_t pos = 0; pos < size_;) {
 			if (cancel_.load() || (boot && extendBootCancelled.load()))
 				break;
@@ -407,8 +428,17 @@ public:
 			const int progress = (int)((u64)pos * 1000 / size_);
 			if (boot)
 				extendBootProgress.store(progress);
-			if (pos % checkEvery == 0 || pos == size_)
-				g_OSD.SetProgressBar(progressID_, title, 0.0f, 1000.0f, (float)progress, 0.0f);
+			if (pos % checkEvery == 0 || pos == size_) {
+				const double elapsed = std::max(0.001, time_now_d() - started);
+				const double speed = (double)pos / ISO_CACHE_MIB / elapsed;
+				const double eta = (double)(size_ - pos) / std::max(1.0, (double)pos / elapsed);
+				if (boot) {
+					extendBootReadMiB.store((int)((pos == size_ ? pos + ISO_CACHE_MIB - 1 : pos) / ISO_CACHE_MIB));
+					extendBootSpeedTenths.store((int)std::min(1000000.0, speed * 10.0));
+					extendBootEtaSeconds.store((int)std::min(86400.0, eta + 0.5));
+				}
+				g_OSD.SetProgressBar(progressID_, title + StringFromFormat(" %.1f%%", progress / 10.0f), 0.0f, 1000.0f, (float)progress, 0.0f);
+			}
 			complete = pos == size_;
 		}
 		if (!complete) {
