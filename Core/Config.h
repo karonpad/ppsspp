@@ -271,6 +271,8 @@ public:
 	bool bAutoSaveSymbolMap;
 	bool bCompressSymbols;
 	bool bCacheFullIsoInRam;
+	int iExtendIsoCacheMode;  // Android: off, background, preload, remote-only preload.
+	int iExtendIsoCacheLimit;  // Index into the conservative RAM budget choices.
 	bool bAutoUpgradeFirmware;
 	// The game screen's "Compress game" (UI/GamePacker.h).
 	int iCSOPreset;  // CSOCompress::Preset: 0 = Best, 1 = PSP Compatible

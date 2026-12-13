@@ -16,6 +16,15 @@
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "ppsspp_config.h"
+#include "Common/Data/Text/I18n.h"
+#include "Common/System/OSD.h"
+#include "Core/Config.h"
 #include <thread>
 #include <cstring>
 
@@ -282,4 +291,190 @@ u32 RamCachingFileLoader::NextAheadBlock() {
 	}
 
 	return 0xFFFFFFFF;
+}
+
+namespace {
+std::atomic<int> extendBootProgress{-1};
+std::atomic<bool> extendBootCancelled{false};
+}
+
+int ExtendIsoCacheBootProgress() {
+	return extendBootProgress.load();
+}
+
+void ExtendIsoCacheResetBoot() {
+	extendBootCancelled.store(false);
+	extendBootProgress.store(-1);
+}
+
+void ExtendIsoCacheCancelBoot() {
+	extendBootCancelled.store(true);
+}
+
+#if PPSSPP_PLATFORM(ANDROID)
+namespace {
+constexpr u64 ISO_CACHE_MIB = 1024ULL * 1024;
+constexpr u64 ISO_CACHE_RESERVE = 1024 * ISO_CACHE_MIB;
+constexpr u64 ISO_CACHE_MAX = 8192 * ISO_CACHE_MIB;
+
+// MemAvailable accounts for reclaimable pages. Do not substitute total RAM or swap.
+u64 ExtendAvailableRAM() {
+	FILE *f = fopen("/proc/meminfo", "r");
+	if (!f)
+		return 0;
+	char line[256];
+	unsigned long long kb = 0;
+	while (fgets(line, sizeof(line), f)) {
+		if (sscanf(line, "MemAvailable: %llu kB", &kb) == 1)
+			break;
+	}
+	fclose(f);
+	return kb * 1024ULL;
+}
+
+// One sequential writer; reads either copy an already published prefix or use the
+// original loader under the same lock. No partially read chunk is exposed.
+class ExtendISOFileLoader final : public ProxiedFileLoader {
+public:
+	ExtendISOFileLoader(FileLoader *backend, size_t size)
+		: ProxiedFileLoader(backend), size_(size), cache_(static_cast<u8 *>(malloc(size))),
+		  progressID_("extend_iso_cache_" + std::to_string(reinterpret_cast<uintptr_t>(this))) {}
+	~ExtendISOFileLoader() override {
+		cancel_.store(true);
+		if (worker_.joinable()) {
+			// Also interrupt a potentially blocking HTTP read on shutdown.
+			backend_->Cancel();
+			worker_.join();
+		}
+		free(cache_);
+	}
+	bool Allocated() const { return cache_ != nullptr; }
+	s64 FileSize() override { return (s64)size_; }
+	size_t ReadAt(s64 pos, size_t bytes, size_t count, void *data, Flags flags = Flags::NONE) override {
+		if (!bytes || count > SIZE_MAX / bytes)
+			return 0;
+		return ReadAt(pos, bytes * count, data, flags) / bytes;
+	}
+	size_t ReadAt(s64 pos, size_t bytes, void *data, Flags flags = Flags::NONE) override {
+		if (pos < 0 || (u64)pos >= size_ || !bytes)
+			return 0;
+		std::lock_guard<std::mutex> lock(io_);
+		bytes = std::min(bytes, size_ - (size_t)pos);
+		if (cache_ && (size_t)pos <= filled_ && bytes <= filled_ - (size_t)pos) {
+			// A fully cached source also serves HINT_UNCACHED: this hint must
+			// not force disk reads in the explicitly selected RAM cache mode.
+			memcpy(data, cache_ + (size_t)pos, bytes);
+			return bytes;
+		}
+		return backend_->ReadAt(pos, bytes, data, flags);
+	}
+	void Cancel() override {
+		cancel_.store(true);
+		backend_->Cancel();
+	}
+	void StartBackground() {
+		worker_ = std::thread([this] {
+			SetCurrentThreadName("ExtendISOCache");
+			AndroidJNIThreadContext jniContext;
+			Fill(false);
+		});
+	}
+	bool Fill(bool boot) {
+		auto sy = GetI18NCategory(I18NCat::SYSTEM);
+		const std::string title(sy->T("Extend ISO cache loading", "Caching ISO in RAM"));
+		constexpr size_t chunk = 1024 * 1024;
+		constexpr size_t checkEvery = 16 * chunk;
+		bool complete = false;
+		if (boot)
+			extendBootProgress.store(0);
+		for (size_t pos = 0; pos < size_;) {
+			if (cancel_.load() || (boot && extendBootCancelled.load()))
+				break;
+			if (pos % checkEvery == 0 && ExtendAvailableRAM() < ISO_CACHE_RESERVE + checkEvery)
+				break;
+			const size_t want = std::min(chunk, size_ - pos);
+			size_t read = 0;
+			{
+				std::lock_guard<std::mutex> lock(io_);
+				// A short read is not a valid complete chunk.
+				read = backend_->ReadAt((s64)pos, want, cache_ + pos, Flags::HINT_UNCACHED);
+				if (read == want)
+					filled_ = pos + want;
+			}
+			if (read != want)
+				break;
+			pos += want;
+			const int progress = (int)((u64)pos * 1000 / size_);
+			if (boot)
+				extendBootProgress.store(progress);
+			if (pos % checkEvery == 0 || pos == size_)
+				g_OSD.SetProgressBar(progressID_, title, 0.0f, 1000.0f, (float)progress, 0.0f);
+			complete = pos == size_;
+		}
+		if (!complete) {
+			std::lock_guard<std::mutex> lock(io_);
+			free(cache_);
+			cache_ = nullptr;
+			filled_ = 0;
+		}
+		if (boot)
+			extendBootProgress.store(-1);
+		g_OSD.RemoveProgressBar(progressID_, complete, 0.0f);
+		if (!cancel_.load()) {
+			g_OSD.Show(complete ? OSDType::MESSAGE_SUCCESS : OSDType::MESSAGE_WARNING,
+				complete ? sy->T("Extend ISO cache ready", "ISO RAM cache ready") : sy->T("Extend ISO cache fallback", "ISO RAM cache skipped; using normal reads"), 4.0f);
+		}
+		return complete;
+	}
+private:
+	const size_t size_;
+	u8 *cache_ = nullptr;
+	size_t filled_ = 0;
+	std::mutex io_;
+	std::atomic<bool> cancel_{false};
+	std::thread worker_;
+	std::string progressID_;
+};
+}
+#endif
+
+FileLoader *ExtendCacheISO(FileLoader *loader, IdentifiedFileType type, bool boot) {
+#if PPSSPP_PLATFORM(ANDROID)
+	const int mode = g_Config.iExtendIsoCacheMode;
+	if (!loader || mode < 1 || mode > 3)
+		return loader;
+	if (type != IdentifiedFileType::PSP_ISO && type != IdentifiedFileType::PSP_ISO_NP && type != IdentifiedFileType::PSP_UMD_VIDEO_ISO)
+		return loader;
+	if (mode == 3 && !loader->IsRemote() && loader->GetPath().Type() != PathType::HTTP)
+		return loader;
+	if (loader->IsDirectory())
+		return loader;
+	const s64 size = loader->FileSize();
+	const u64 available = ExtendAvailableRAM();
+	static constexpr u64 caps[] = { ISO_CACHE_MAX, 512 * ISO_CACHE_MIB, 1024 * ISO_CACHE_MIB, 2048 * ISO_CACHE_MIB, 4096 * ISO_CACHE_MIB, ISO_CACHE_MAX };
+	const int cap = std::clamp(g_Config.iExtendIsoCacheLimit, 0, 5);
+	// Even an explicit cap may never override the free-memory safety budget.
+	const u64 budget = available > ISO_CACHE_RESERVE ? std::min({caps[cap], available / 2, available - ISO_CACHE_RESERVE}) : 0;
+	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+	if (size <= 0 || (u64)size > budget || (u64)size > SIZE_MAX || (sizeof(void *) < 8 && (u64)size > 512 * ISO_CACHE_MIB)) {
+		g_OSD.Show(OSDType::MESSAGE_WARNING, sy->T("Extend ISO cache fallback", "ISO RAM cache skipped; using normal reads"), 4.0f);
+		return loader;
+	}
+	auto *cached = new ExtendISOFileLoader(loader, (size_t)size);
+	if (!cached->Allocated()) {
+		// Detach before destroying; the caller still owns the original loader.
+		FileLoader *original = cached->Steal();
+		delete cached;
+		g_OSD.Show(OSDType::MESSAGE_WARNING, sy->T("Extend ISO cache fallback", "ISO RAM cache skipped; using normal reads"), 4.0f);
+		return original;
+	}
+	if (boot && mode != 1) {
+		cached->Fill(true);
+	} else {
+		cached->StartBackground();
+	}
+	return cached;
+#else
+	return loader;
+#endif
 }

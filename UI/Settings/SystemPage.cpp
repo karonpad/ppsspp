@@ -261,11 +261,17 @@ void BuildSystemSettings(SettingsPage *page, SystemPageState *state) {
 		OnJitAffectingSetting();
 	});
 	page->Setting(&g_Config.bIgnoreBadMemAccess);
+	#if PPSSPP_PLATFORM(ANDROID)
+	page->Setting(&g_Config.iExtendIsoCacheMode).EnabledFunc([] { return !PSP_IsInited(); })
+		.Hint({I18NCat::SYSTEM, "Extend ISO cache hint", "Cache the source image in RAM, subject to available memory. Applies to the next boot or disc mount."});
+	page->Setting(&g_Config.iExtendIsoCacheLimit).EnabledFunc([] { return !PSP_IsInited() && g_Config.iExtendIsoCacheMode != 0; });
+	#else
 	if (System_GetPropertyBool(SYSPROP_ENOUGH_RAM_FOR_FULL_ISO)) {
 		page->Setting(&g_Config.bCacheFullIsoInRam).EnabledFunc([] {
 			return !PSP_IsInited();
 		});
 	}
+	#endif
 	page->Setting(&g_Config.iIOTimingMethod);
 
 	page->Header("Cheats");

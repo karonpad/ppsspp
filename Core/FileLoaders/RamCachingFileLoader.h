@@ -70,3 +70,9 @@ private:
 	bool aheadThreadRunning_ = false;
 	bool aheadCancel_ = false;
 };
+
+// Extend's guarded Android ISO cache. Ownership of loader is transferred only to the returned loader.
+FileLoader *ExtendCacheISO(FileLoader *loader, IdentifiedFileType type, bool boot);
+int ExtendIsoCacheBootProgress();  // -1 when inactive, otherwise 0..1000.
+void ExtendIsoCacheResetBoot();
+void ExtendIsoCacheCancelBoot();

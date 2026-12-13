@@ -261,6 +261,8 @@ static int DefaultUIScaleFactor() {
 #define SETTING_IDX(a, x, i) ConfigSettingOffset<std::remove_extent_t<decltype(CONFIG_BLOCK_TYPE(a)::x)>>{ (uint32_t)(offsetof(CONFIG_BLOCK_TYPE(a), x) + (i) * sizeof(std::remove_extent_t<decltype(CONFIG_BLOCK_TYPE(a)::x)>)) }
 
 // All relative to g_Config.
+static constexpr const char *extendIsoCacheModes[] = { "Off", "Extend ISO cache background", "Extend ISO cache preload", "Extend ISO cache remote" };
+static constexpr const char *extendIsoCacheLimits[] = { "Auto", "512 MiB", "1 GiB", "2 GiB", "4 GiB", "8 GiB" };
 static constexpr const char *experimentalMemstickCapacityModes[] = { "ExperimentalCapacityLegacy", "ExperimentalCapacityXMB", "ExperimentalCapacityAll" };
 static constexpr const char *autoLoadSaveStateNames[] = { "Off", "Oldest Save", "Newest Save", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5" };
 
@@ -454,6 +456,10 @@ static constexpr ConfigSetting generalSettings[] = {
 	ConfigSetting("CompressSymbols", SETTING(g_Config, bCompressSymbols), true, CfgFlag::DEFAULT),
 	ConfigSetting("CacheFullIsoInRam", SETTING(g_Config, bCacheFullIsoInRam), false, CfgFlag::PER_GAME)
 		.Label(I18NCat::SYSTEM, "Cache full ISO in RAM"),
+	ConfigSetting("ExtendIsoCacheMode", SETTING(g_Config, iExtendIsoCacheMode), 0, CfgFlag::DEFAULT)
+		.Label(I18NCat::SYSTEM, "Extend ISO cache mode").Choices(extendIsoCacheModes),
+	ConfigSetting("ExtendIsoCacheLimit", SETTING(g_Config, iExtendIsoCacheLimit), 0, CfgFlag::DEFAULT)
+		.Label(I18NCat::SYSTEM, "Extend ISO cache limit").Choices(extendIsoCacheLimits),
 	ConfigSetting("AutoUpgradeFirmware", SETTING(g_Config, bAutoUpgradeFirmware), true, CfgFlag::DEFAULT),
 	ConfigSetting("CSOPreset", SETTING(g_Config, iCSOPreset), 0, CfgFlag::DEFAULT),
 	ConfigSetting("PackKeepOriginal", SETTING(g_Config, bPackKeepOriginal), false, CfgFlag::DEFAULT),
