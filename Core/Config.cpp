@@ -1010,6 +1010,8 @@ static constexpr ConfigSetting graphicsSettings[] = {
 	ConfigSetting("FrameRate", SETTING(g_Config, iLegacyFpsLimit1), 0, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
 	ConfigSetting("FrameRate2", SETTING(g_Config, iLegacyFpsLimit2), -1, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
 	ConfigSetting("AnalogFrameRate", SETTING(g_Config, iLegacyAnalogFpsLimit), 240, CfgFlag::PER_GAME | CfgFlag::DONT_SAVE),
+	ConfigSetting("ExtendFastForwardCapPercent", SETTING(g_Config, iExtendFastForwardCapPercent), 2000, CfgFlag::PER_GAME)
+		.Label(I18NCat::GRAPHICS, "Extend fast forward cap").Range(0, 20000, 100).Units("%").ZeroLabel("Unlimited"),
 	ConfigSetting("ExtendFixedSpeed", SETTING(g_Config, bExtendFixedSpeed), false, CfgFlag::PER_GAME)
 		.Label(I18NCat::GRAPHICS, "Extend fixed speed"),
 	ConfigSetting("ExtendFixedSpeedPercent", SETTING(g_Config, iExtendFixedSpeedPercent), 100, CfgFlag::PER_GAME)

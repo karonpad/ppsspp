@@ -314,6 +314,7 @@ void BuildGraphicsSettings(SettingsPage *page) {
 
 	page->Setting(&g_Config.bExtendFixedSpeed).Hint({I18NCat::GRAPHICS, "Extend fixed speed hint", "Apply a persistent speed multiplier to normal mode. Temporary speed controls override it."});
 	page->Setting(&g_Config.iExtendFixedSpeedPercent).Enabled(&g_Config.bExtendFixedSpeed);
+	page->Setting(&g_Config.iExtendFastForwardCapPercent).Hint({I18NCat::GRAPHICS, "Extend fast forward cap hint", "Limits unthrottled skip-flip fast-forward; 0 restores no additional cap. Other speed restrictions still apply."});
 
 	page->Setting(&g_Config.iAltSpeedPercent1);
 	page->Setting(&g_Config.iAltSpeedPercent2);
