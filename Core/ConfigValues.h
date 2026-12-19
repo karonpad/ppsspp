@@ -346,6 +346,7 @@ enum class XmbDiscImageSource : int {
 	OFF = 0,
 	CURRENT_FOLDER = 1,  // Config::currentDirectory
 	MEMSTICK_ISO = 2,  // ms0:/ISO, like custom firmware
+	EXTEND_LIBRARIES = 3,  // Enabled libraries in the active Extend environment
 };
 
 enum class GameBrowserViewMode : int {

@@ -34,7 +34,7 @@
 // No DoState, since there are no savestates on the XMB.
 class DiscImageMemstickFileSystem : public DirectoryFileSystem {
 public:
-	DiscImageMemstickFileSystem(IHandleAllocator *hAlloc, const Path &basePath, FileSystemFlags flags, const Path &imageDir);
+	DiscImageMemstickFileSystem(IHandleAllocator *hAlloc, const Path &basePath, FileSystemFlags flags, const std::vector<Path> &imageDirs);
 	~DiscImageMemstickFileSystem();
 
 	std::vector<PSPFileInfo> GetDirListing(std::string_view path, bool *exists = nullptr) override;
@@ -85,7 +85,7 @@ private:
 		IMAGE_EBOOT,
 	};
 
-	void Scan(const Path &imageDir);  // Runs on scanThread_.
+	void Scan(const std::vector<Path> &imageDirs);  // Runs on scanThread_.
 	void WaitForScan();
 	PathKind Classify(std::string_view path, size_t *index);
 	void LoadParts(size_t index);

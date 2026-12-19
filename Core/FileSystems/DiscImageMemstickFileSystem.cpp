@@ -121,13 +121,13 @@ u32 DiscImageMemstickFileSystem::Image::PartOffset(int part) const {
 	return offset;
 }
 
-DiscImageMemstickFileSystem::DiscImageMemstickFileSystem(IHandleAllocator *hAlloc, const Path &basePath, FileSystemFlags flags, const Path &imageDir)
+DiscImageMemstickFileSystem::DiscImageMemstickFileSystem(IHandleAllocator *hAlloc, const Path &basePath, FileSystemFlags flags, const std::vector<Path> &imageDirs)
 	: DirectoryFileSystem(hAlloc, basePath, flags), alloc_(hAlloc) {
 	// The XMB takes a few seconds to get to its game list, so start reading the images now.
-	scanThread_ = std::thread([this, imageDir] {
+	scanThread_ = std::thread([this, imageDirs] {
 		SetCurrentThreadName("DiscImageScan");
 		AndroidJNIThreadContext jniContext;
-		Scan(imageDir);
+		Scan(imageDirs);
 	});
 }
 
@@ -142,11 +142,20 @@ void DiscImageMemstickFileSystem::WaitForScan() {
 	}
 }
 
-void DiscImageMemstickFileSystem::Scan(const Path &imageDir) {
+void DiscImageMemstickFileSystem::Scan(const std::vector<Path> &imageDirs) {
 	const double startTime = time_now_d();
 
 	std::vector<File::FileInfo> files;
-	File::GetFilesInDir(imageDir, &files, "iso:cso:zso:chd:", 0, std::string_view(), &cancelScan_);
+	for (const Path &dir : imageDirs) {
+		if (cancelScan_)
+			break;
+		std::vector<File::FileInfo> part;
+		File::GetFilesInDir(dir, &part, "iso:cso:zso:chd:", 0, std::string_view(), &cancelScan_);
+		for (const auto &file : part) {
+			if (std::none_of(files.begin(), files.end(), [&](const File::FileInfo &existing) { return existing.fullName == file.fullName; }))
+				files.push_back(file);
+		}
+	}
 	files.erase(std::remove_if(files.begin(), files.end(), [](const File::FileInfo &file) {
 		return file.isDirectory;
 	}), files.end());
@@ -193,7 +202,7 @@ void DiscImageMemstickFileSystem::Scan(const Path &imageDir) {
 
 		// The name comes from the image's, so that it stays the same when others are added or removed:
 		// the XMB uses the path to get back to the game it launched.
-		const std::string name = file.fullName.GetFilename();
+		const std::string name = imageDirs.size() > 1 ? file.fullName.ToString() : file.fullName.GetFilename();
 		u32 hash = XXH32(name.data(), name.size(), 0);
 		do {
 			entry.folder = StringFromFormat("PPSSPP_%08X", hash++);
@@ -207,8 +216,7 @@ void DiscImageMemstickFileSystem::Scan(const Path &imageDir) {
 		localtime_r(&mtime, &entry.mtime);
 		images_.push_back(std::move(entry));
 	}
-	INFO_LOG(Log::FileSystem, "XMB game list: %d of %d disc images in %s, took %0.2f s", (int)images_.size(), (int)files.size(),
-		imageDir.ToVisualString().c_str(), time_now_d() - startTime);
+	INFO_LOG(Log::FileSystem, "XMB game list: %d of %d disc images across %d folders, took %0.2f s", (int)images_.size(), (int)files.size(), (int)imageDirs.size(), time_now_d() - startTime);
 }
 
 static std::vector<std::string_view> SplitPath(std::string_view path) {

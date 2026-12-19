@@ -15,7 +15,9 @@
 // Official git repository and contact information can be found at
 // https://github.com/hrydgard/ppsspp and http://www.ppsspp.org/.
 
+#include <algorithm>
 #include <atomic>
+#include <vector>
 #include "ppsspp_config.h"
 
 #ifdef _WIN32
@@ -354,22 +356,42 @@ static void ShowCompatWarnings(const Compatibility &compat) {
 
 extern const std::string INDEX_FILENAME;
 
-// The folder whose disc images go in the XMB's game list. Empty for none, or if it's not the XMB we boot.
-static Path GetXMBDiscImageFolder() {
-	if (g_CoreParameter.fileToStart.GetFilename() != "vshmain.prx" || g_Config.iXmbDiscImageSource == (int)XmbDiscImageSource::OFF) {
-		return Path();
-	}
+// Only the active Extend environment's enabled libraries are exposed to its XMB.
+static std::vector<Path> GetXMBDiscImageFolders() {
+	std::vector<Path> folders;
+	if (g_CoreParameter.fileToStart.GetFilename() != "vshmain.prx")
+		return folders;
+	const auto source = (XmbDiscImageSource)g_Config.iXmbDiscImageSource;
 	const Path memstickISO = g_Config.memStickDirectory / "ISO";
-	const Path folder = g_Config.iXmbDiscImageSource == (int)XmbDiscImageSource::MEMSTICK_ISO ? memstickISO : g_Config.currentDirectory;
-	if (folder.empty() || !folder.IsLocalType()) {
-		return Path();
+	const bool ark = File::Exists(GetSysDirectory(DIRECTORY_SAVEDATA) / "ARK_01234/FLASH0.ARK") ||
+		File::Exists(g_Config.nandRootDirectory / "flash0/kd/ark_vshctrl.prx");
+	auto add = [&](const Path &folder) {
+		if (folder.empty() || !folder.IsLocalType() || (ark && folder == memstickISO))
+			return;
+		if (std::find(folders.begin(), folders.end(), folder) == folders.end())
+			folders.push_back(folder);
+	};
+	switch (source) {
+	case XmbDiscImageSource::OFF:
+		break;
+	case XmbDiscImageSource::CURRENT_FOLDER:
+		add(g_Config.currentDirectory);
+		break;
+	case XmbDiscImageSource::MEMSTICK_ISO:
+		add(memstickISO);
+		break;
+	case XmbDiscImageSource::EXTEND_LIBRARIES:
+		if (ExperimentalUsersAvailable()) {
+			if (g_Config.bExperimentalISOShared)
+				add(GetExperimentalISOPath(ExperimentalISOFolder::Shared));
+			if (g_Config.bExperimentalISOUser)
+				add(GetExperimentalISOPath(ExperimentalISOFolder::User));
+			if (g_Config.bExperimentalISOMemstick)
+				add(GetExperimentalISOPath(ExperimentalISOFolder::Memstick));
+		}
+		break;
 	}
-	// With ARK installed, its vshctrl already lists the ones in ms0:/ISO.
-	if (folder == memstickISO && (File::Exists(GetSysDirectory(DIRECTORY_SAVEDATA) / "ARK_01234/FLASH0.ARK") ||
-		File::Exists(g_Config.nandRootDirectory / "flash0/kd/ark_vshctrl.prx"))) {
-		return Path();
-	}
-	return folder;
+	return folders;
 }
 
 static void MountFileSystems() {
@@ -383,9 +405,9 @@ static void MountFileSystems() {
 	}
 
 	std::shared_ptr<DirectoryFileSystem> memstickSystem;
-	const Path discImageFolder = GetXMBDiscImageFolder();
-	if (!discImageFolder.empty()) {
-		memstickSystem = std::make_shared<DiscImageMemstickFileSystem>(&pspFileSystem, g_Config.memStickDirectory, memstickFlags, discImageFolder);
+	const std::vector<Path> discImageFolders = GetXMBDiscImageFolders();
+	if (!discImageFolders.empty()) {
+		memstickSystem = std::make_shared<DiscImageMemstickFileSystem>(&pspFileSystem, g_Config.memStickDirectory, memstickFlags, discImageFolders);
 	} else {
 		memstickSystem = std::make_shared<DirectoryFileSystem>(&pspFileSystem, g_Config.memStickDirectory, memstickFlags);
 	}

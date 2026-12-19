@@ -61,12 +61,12 @@ val gitVersionCode =
 val experimentalVersionLines = file("../EXPERIMENTAL_VERSION.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() }
 require(experimentalVersionLines.size == 2)
 val experimentalRevision = experimentalVersionLines[0]
-require(experimentalRevision.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+")))
+require(experimentalRevision.matches(Regex("[0-9]+\\.[0-9]+\\.[0-9]+(-rc[1-9][0-9]*)?")))
 val experimentalVersionCode = experimentalVersionLines[1].toInt()
 require(experimentalVersionCode in 130_000_000..2_100_000_000)
 val experimentalSha = providers.git("rev-parse", "HEAD").takeIf { it.matches(Regex("[0-9a-f]{40}")) } ?: "unknown"
 val experimentalBranch = branchName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "unknown" }
-val experimentalBaseTag = gitTag.replace(Regex("[^A-Za-z0-9._-]"), "_")
+val experimentalBaseTag = "v2.0.1"
 val experimentalCiRun = providers.environmentVariable("GITHUB_RUN_ID").orNull?.takeIf { it.matches(Regex("[0-9]+")) } ?: "local"
 val experimentalVersionName = "v$experimentalRevision-extend-${experimentalSha.take(12)}" + if (isDirty) "-dirty" else ""
 

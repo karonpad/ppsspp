@@ -150,8 +150,9 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 
 	if (info_.hasVsh) {
 		// XmbDiscImageSource
-		static const char *discImageSources[] = {"Off", "Current games folder", "ISO folder on the memory stick"};
+		static const char *discImageSources[] = {"Off", "Current games folder", "ISO folder on the memory stick", "Extend active ISO libraries"};
 		contentSettings->Add(new PopupMultiChoice(&g_Config.iXmbDiscImageSource, sy->T("Show ISOs in the XMB from"), discImageSources, 0, ARRAY_SIZE(discImageSources), I18NCat::SYSTEM, screenManager()));
+		contentSettings->Add(new HintView(sy->T("Extend XMB library hint", "Extend libraries use the active PSP user and Memory Stick. Changes apply on the next XMB boot.")));
 	}
 
 	if (ExperimentalUsersAvailable()) {
