@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+
+#include "ppsspp_config.h"
 #include "Common/GPU/thin3d.h"
 #include "Common/GPU/ShaderWriter.h"
 
@@ -1314,13 +1316,20 @@ void PresentationCommon::CalculateRenderResolution(const DisplayLayoutConfig &co
 	if (zoom <= 1 || firstIsUpscalingFilter)
 		zoom = 1;
 
-	// Only newly extended explicit settings need this additional conservative guard.
-	// A normal PSP framebuffer may use a 512-pixel stride, not just 480.
-	if (g_Config.iInternalResolution > 10 && firstSSAAFilterLevel < 2 && !firstIsUpscalingFilter) {
-		const uint32_t maxSize = draw_ ? draw_->GetDeviceCaps().maxTextureSize : 0;
-		const int maxZoom = maxSize ? (int)std::min<uint32_t>(16, maxSize / 512) : 10;
-		zoom = std::clamp(zoom, 1, std::max(1, maxZoom));
+	// Render targets have to fit in a texture. Framebuffers can be up to 1024 wide, but are usually 512 or less.
+	// Elsewhere we only assume 512 for now, so old GPUs with a 2048 limit don't lose 3x and 4x.
+#if PPSSPP_PLATFORM(IOS) || PPSSPP_PLATFORM(MAC)
+	const int maxFramebufferWidth = 1024;
+#else
+	const int maxFramebufferWidth = 512;
+#endif
+	const int maxZoom = (int)(draw_ ? draw_->GetDeviceCaps().maxTextureSize : 0) / maxFramebufferWidth;
+	if (maxZoom < 1 && g_Config.iInternalResolution > 10) {
+		zoom = std::min(zoom, 10);
+	} else if (maxZoom >= 1 && zoom > maxZoom) {
+		zoom = maxZoom;
 	}
+
 
 	if (upscaling) {
 		*upscaling = firstIsUpscalingFilter;

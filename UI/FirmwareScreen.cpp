@@ -148,6 +148,12 @@ void FirmwareScreen::CreateContentViews(UI::ViewGroup *parent) {
 	contentSettings->Add(new CheckBox(&g_Config.bAutoUpgradeFirmware, sy->T("Install or upgrade firmware from game discs"),
 		sy->T("AutoUpgradeFirmwareDesc", "Most game discs carry a firmware updater. Install it when there's no firmware yet, or when the disc's is newer.")));
 
+	if (info_.hasVsh) {
+		// XmbDiscImageSource
+		static const char *discImageSources[] = {"Off", "Current games folder", "ISO folder on the memory stick"};
+		contentSettings->Add(new PopupMultiChoice(&g_Config.iXmbDiscImageSource, sy->T("Show ISOs in the XMB from"), discImageSources, 0, ARRAY_SIZE(discImageSources), I18NCat::SYSTEM, screenManager()));
+	}
+
 	if (ExperimentalUsersAvailable()) {
 		ChoiceGroup *user = list->Add(new ChoiceGroup(sy->T("ExperimentalPSPUsers", "PSP environment users")));
 		const int userLimit = GetExperimentalUserLimit();
@@ -269,7 +275,7 @@ void FirmwareScreen::CreateSettingsViews(UI::ViewGroup *parent, bool inPopup) {
 	ChoiceGroupList *groups = parent->Add(new ChoiceGroupList());
 	if (info_.hasVsh && !FirmwareVersionSupportsVSH(info_.version)) {
 		groups->Add(new NoticeView(NoticeLevel::WARN, sy->T("XMB unsupported"),
-			sy->T("XMBUnsupportedVersion", "Only firmware 6.61 can boot the XMB so far")));
+			sy->T("XMBUnknownVersion", "Couldn't detect firmware version. Try reinstalling it.")));
 	}
 
 	ChoiceGroup *userActions = ExperimentalUsersAvailable() ? groups->Add(new ChoiceGroup(sy->T("ExperimentalPSPUsers", "PSP environment users"))) : nullptr;
@@ -2833,7 +2839,7 @@ void FirmwareScreen::BrowseForUpdater() {
 		const Path path(value);
 		std::shared_ptr<GameInfo> info = g_gameInfoCache->GetInfo(nullptr, path, GameInfoFlags::PARAM_SFO, nullptr, GameInfoFlags::EMPTY, TaskPriority::HIGH);
 		info->WaitUntilReady(GameInfoFlags::PARAM_SFO);
-		screenManager()->push(new InstallUpdateScreen(path, info->GetTitle(), false));
+		screenManager()->push(new InstallUpdateScreen(path, info->GetTitle()));
 	});
 }
 
