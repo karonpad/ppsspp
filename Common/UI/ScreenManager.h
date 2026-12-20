@@ -103,7 +103,7 @@ private:
 	UIContext *uiContext_ = nullptr;
 	Draw::DrawContext *draw_ = nullptr;
 
-	const Screen *dialogFinished_ = nullptr;
+	Screen *dialogFinished_ = nullptr;
 	DialogResult dialogResult_{};
 
 	Screen *backgroundScreen_ = nullptr;

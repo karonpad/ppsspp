@@ -85,13 +85,13 @@ static void LaunchInEmuScreen(ScreenManager *screenManager, Screen *currentScree
 	screenManager->switchScreen(emuScreen);
 }
 
-// Run callbacks when the popup finishes, rather than pushing another
-// popup while the first is still in its lead-out animation.
+// Run callbacks after the popup has been removed from the stack, not during
+// its finish/lead-out phase. Otherwise ScreenManager may discard follow-up popups.
 class ExperimentalChoicePopup : public UI::ListPopupScreen {
 public:
 	ExperimentalChoicePopup(std::string_view title, const std::vector<std::string> &items, int selected, std::function<void(int)> callback)
 		: UI::ListPopupScreen(title, items, selected), callback_(std::move(callback)) {}
-	void onFinish(DialogResult reason) override {
+	void onDismissed(DialogResult reason) override {
 		if (reason == DR_OK && callback_)
 			callback_(GetChoice());
 	}

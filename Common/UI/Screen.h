@@ -114,6 +114,8 @@ public:
 	virtual ~Screen();
 
 	virtual void onFinish(DialogResult reason) {}
+	// Called after this dialog is removed, with its caller still on top. Safe to open a follow-up dialog.
+	virtual void onDismissed(DialogResult reason) {}
 	virtual void update() {}
 	virtual ScreenRenderFlags PreRender(ScreenRenderMode mode) { return ScreenRenderFlags::NONE; }
 	virtual ScreenRenderFlags render(ScreenRenderMode mode) = 0;

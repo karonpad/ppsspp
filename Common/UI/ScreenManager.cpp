@@ -523,7 +523,7 @@ void ScreenManager::processFinishDialog() {
 	// The caller's dialogFinished() can finish the caller too, which sets dialogFinished_ again. So take it
 	// out first (or we'd delete the caller while it's still in the stack) and loop to process the new one.
 	while (dialogFinished_) {
-		const Screen *finished = dialogFinished_;
+		Screen *finished = dialogFinished_;
 		const DialogResult result = dialogResult_;
 		dialogFinished_ = nullptr;
 
@@ -547,6 +547,12 @@ void ScreenManager::processFinishDialog() {
 
 		if (erased && !stack_.empty()) {
 			stack_.back().screen->focusChanged(ScreenFocusChange::FOCUS_BECAME_TOP);
+		}
+
+		// Keep onFinish() and the orphan-popup cleanup unchanged. Explicit follow-up dialogs
+		// may be opened only after the finished dialog is no longer in the stack.
+		if (erased && caller && caller == topScreen()) {
+			finished->onDismissed(result);
 		}
 
 		if (!caller) {
